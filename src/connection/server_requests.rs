@@ -59,7 +59,8 @@ pub trait ServerRequestHandler: Send + Sync {
     /// Answers one request: `Ok` is sent as the result and `Err` as the JSON-RPC error. A
     /// panic is answered -32603. Each request is answered at most once: once
     /// `context.cancel` fires (the server resolved the request, its thread closed, or the
-    /// connection ended), the answer is discarded.
+    /// connection ended), the returned future is dropped and any answer discarded. Tasks the
+    /// handler spawns itself keep running; they should watch `context.cancel`.
     fn handle(
         &self,
         context: ServerRequestContext,
@@ -324,23 +325,35 @@ pub(crate) fn route_server_request(
         request_id: id.clone(),
         thread_id,
         subagent_thread_id,
-        cancel,
+        cancel: cancel.clone(),
     };
     let table = Arc::clone(&router.server_requests.table);
     let writer = router.reply_writer();
     let method = frame.method;
     tokio::spawn(async move {
         // The inner task's `JoinError` catches a panic: the spec's `catch_unwind` without the
-        // `futures` crate.
-        let handled = tokio::spawn(async move { handler.handle(context, request).await });
-        let outcome = handled.await.unwrap_or_else(|_| {
-            tracing::error!(method, request_id = %id, "codex server request handler panicked");
-            Err(JsonRpcErrorData {
-                code: INTERNAL_ERROR,
-                message: "Internal error".into(),
-                data: None,
-            })
+        // `futures` crate. Once cancelled, the handler's future is dropped even when it
+        // ignores its token, so a freed pending slot leaves no task of ours running.
+        let handled = tokio::spawn(async move {
+            let answer = handler.handle(context, request);
+            cancel.run_until_cancelled(answer).await
         });
+        let outcome = match handled.await {
+            Ok(Some(outcome)) => outcome,
+            // Whatever cancelled the request already settled it.
+            Ok(None) => {
+                tracing::debug!(request_id = %id, "cancelled codex server request handler dropped");
+                return;
+            }
+            Err(_) => {
+                tracing::error!(method, request_id = %id, "codex server request handler panicked");
+                Err(JsonRpcErrorData {
+                    code: INTERNAL_ERROR,
+                    message: "Internal error".into(),
+                    data: None,
+                })
+            }
+        };
         if lock(&table).settle(&id).is_none() {
             tracing::debug!(request_id = %id, "late codex server request answer suppressed");
             return;

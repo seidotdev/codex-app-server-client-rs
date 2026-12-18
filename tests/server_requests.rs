@@ -148,7 +148,8 @@ async fn integer_and_string_ids_with_the_same_digits_are_answered_separately() {
     );
 }
 
-/// Waits until its request is cancelled, reports the id, then answers too late.
+/// Waits until its request is cancelled, then answers too late. A task of its own reports the
+/// id: the client drops a cancelled handler's future, but not tasks the handler spawned.
 struct AnswerAfterCancel(mpsc::UnboundedSender<RequestId>);
 
 impl ServerRequestHandler for AnswerAfterCancel {
@@ -157,9 +158,13 @@ impl ServerRequestHandler for AnswerAfterCancel {
         context: ServerRequestContext,
         _request: InboundServerRequest,
     ) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcErrorData>> + Send + '_>> {
+        let (cancel, id, cancelled) = (context.cancel.clone(), context.request_id, self.0.clone());
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            let _ = cancelled.send(id);
+        });
         Box::pin(async move {
             context.cancel.cancelled().await;
-            let _ = self.0.send(context.request_id);
             Ok(json!({"decision": "accept"}))
         })
     }
@@ -518,4 +523,59 @@ async fn an_open_that_times_out_unanswered_does_not_stop_ttl_refusals() {
     .await
     .expect("the held request is still refused at its TTL");
     assert_eq!(reply["error"]["code"], -32000);
+}
+
+/// Ignores its cancellation and never answers. Reports each request with a receiver that
+/// resolves once the handler's future is dropped.
+struct IgnoresCancel(mpsc::UnboundedSender<(RequestId, oneshot::Receiver<()>)>);
+
+impl ServerRequestHandler for IgnoresCancel {
+    fn handle(
+        &self,
+        context: ServerRequestContext,
+        _request: InboundServerRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcErrorData>> + Send + '_>> {
+        let (alive, dropped) = oneshot::channel::<()>();
+        let _ = self.0.send((context.request_id, dropped));
+        Box::pin(async move {
+            let _alive = alive;
+            std::future::pending().await
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resolved_request_drops_a_handler_that_ignores_cancel_and_frees_its_slot() {
+    let (handled_tx, mut handled) = mpsc::unbounded_channel();
+    let config = ServerRequestConfig::Handler(Arc::new(IgnoresCancel(handled_tx)));
+    let builder = builder(config).max_pending_server_requests(1);
+    let (mut server, connection) = ReplayHarness::connect(builder).await;
+    let _thr_1 = attach(&mut server, &connection, "thr_1").await;
+    let approval = "item/commandExecution/requestApproval";
+    let mut next_handled = async || {
+        tokio::time::timeout(Duration::from_secs(5), handled.recv())
+            .await
+            .expect("a request reaches the handler")
+            .expect("the handler is alive")
+    };
+
+    server
+        .emit_inbound(&[json!({"id": 0, "method": approval, "params": {"threadId": "thr_1"}})])
+        .await;
+    let (id, dropped) = next_handled().await;
+    assert_eq!(id, RequestId::Integer(0));
+    server
+        .emit_inbound(&[json!({"method": "serverRequest/resolved", "params": {"threadId": "thr_1", "requestId": 0}})])
+        .await;
+    let dropped = tokio::time::timeout(Duration::from_secs(5), dropped).await;
+    assert!(
+        matches!(dropped, Ok(Err(_))),
+        "the handler's future is dropped"
+    );
+
+    // The only slot is free again: the next request reaches the handler instead of -32000.
+    server
+        .emit_inbound(&[json!({"id": 1, "method": approval, "params": {"threadId": "thr_1"}})])
+        .await;
+    assert_eq!(next_handled().await.0, RequestId::Integer(1));
 }

@@ -1,0 +1,11 @@
+/target
+/.scratch/
+.scratch/
+*.swp
+*.swo
+*~
+.DS_Store
+.idea/
+.vscode/
+*.iml
+.claude/worktrees/

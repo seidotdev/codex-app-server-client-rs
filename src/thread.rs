@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -69,12 +69,15 @@ pub struct ThreadHandle {
     attached: bool,
 }
 
-/// Telemetry the reader writes and the host reads without locks (spec §7.3).
+/// Telemetry the reader and server-request tasks write and the host reads without locks
+/// (spec §7.3).
 struct ThreadState {
     epoch: Instant,
     /// Nanoseconds from `epoch` to the last frame for the thread or its subagents.
     last_activity: AtomicU64,
     waiting: AtomicBool,
+    /// Server requests from the thread or its subagents still waiting for their handler.
+    pending_requests: Arc<AtomicUsize>,
 }
 
 /// Thread routing state, a field of the reader's `Router`.
@@ -151,7 +154,7 @@ pub(crate) fn route_inbound(router: &mut Router, mut frame: InboundFrame) {
         }
         // Threadless server requests go to the connection-level policy (DECISIONS.md Q23).
         None => match frame.request_id.take() {
-            Some(id) => server_requests::route_server_request(router, id, frame, None, None),
+            Some(id) => server_requests::route_server_request(router, id, frame, None, None, None),
             None => route_global(router, frame),
         },
     }
@@ -241,7 +244,8 @@ fn deliver(
     route.state.touch();
     if let Some(id) = frame.request_id.take() {
         let root = Some(root.to_owned());
-        server_requests::route_server_request(router, id, frame, root, subagent_thread_id);
+        let count = Some(Arc::clone(&route.state.pending_requests));
+        server_requests::route_server_request(router, id, frame, root, subagent_thread_id, count);
         return;
     }
     if frame.method == methods::THREAD_STATUS_CHANGED {
@@ -512,6 +516,7 @@ fn claim_reply(
         epoch: Instant::now(),
         last_activity: AtomicU64::new(0),
         waiting: AtomicBool::new(false),
+        pending_requests: Arc::default(),
     });
     let route = Route {
         mailbox: mailbox_tx,
@@ -676,10 +681,8 @@ impl ThreadHandle {
     /// `true` while Codex reports this thread or a subagent waiting on approval or user input,
     /// or while a server request from one of them waits for its handler.
     pub fn is_waiting_on_human_or_request(&self) -> bool {
-        self.state.waiting.load(Ordering::Relaxed) || {
-            let router = self.connection.inner.actor.router();
-            router.server_requests.pending_on_thread(&self.thread_id) > 0
-        }
+        self.state.waiting.load(Ordering::Relaxed)
+            || self.state.pending_requests.load(Ordering::Relaxed) > 0
     }
 
     /// `turn/start` on this thread; `params.thread_id` is set to it.
@@ -777,5 +780,107 @@ impl fmt::Debug for ThreadHandle {
         f.debug_struct("ThreadHandle")
             .field("thread_id", &self.thread_id)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use std::future::{pending, Future};
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use codex_codes::{ClientInfo, JsonRpcErrorData, ThreadStartParams};
+    use serde_json::{json, Value};
+
+    use super::ThreadHandle;
+    use crate::protocol::InboundServerRequest;
+    use crate::replay::ReplayHarness;
+    use crate::{
+        ConnectionBuilder, ServerRequestConfig, ServerRequestContext, ServerRequestHandler,
+    };
+
+    /// Never answers, so each request stays pending until it is cancelled.
+    struct NeverAnswers;
+
+    impl ServerRequestHandler for NeverAnswers {
+        fn handle(
+            &self,
+            _context: ServerRequestContext,
+            _request: InboundServerRequest,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcErrorData>> + Send + '_>> {
+            Box::pin(pending())
+        }
+    }
+
+    /// Reads the flag on another thread while this one holds the router lock: the read must
+    /// not need that lock (spec §7.3).
+    fn waiting_while_router_locked(thread: &ThreadHandle) -> bool {
+        std::thread::scope(|scope| {
+            let router = thread.connection.inner.actor.router();
+            let reading = scope.spawn(|| thread.is_waiting_on_human_or_request());
+            let give_up = Instant::now() + Duration::from_secs(1);
+            while !reading.is_finished() && Instant::now() < give_up {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let lock_free = reading.is_finished();
+            // Released before the assert, so a failing read still finishes and the scope ends.
+            drop(router);
+            assert!(
+                lock_free,
+                "is_waiting_on_human_or_request took the router lock"
+            );
+            reading.join().expect("the read does not panic")
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_requests_of_the_root_or_a_subagent_mark_it_waiting_without_the_router_lock() {
+        let config = ServerRequestConfig::Handler(Arc::new(NeverAnswers));
+        let builder = ConnectionBuilder::new(ClientInfo::default(), config);
+        let (mut server, connection) = ReplayHarness::connect(builder).await;
+        let (opened, ()) = tokio::join!(
+            connection.thread_start(ThreadStartParams::default()),
+            async {
+                let request = server.next_outbound().await;
+                let result = json!({"thread": {"id": "thr_w"}});
+                server
+                    .emit_inbound(&[json!({"id": request["id"], "result": result})])
+                    .await;
+            }
+        );
+        let thread = opened.expect("thread opens").handle;
+        let approval = "item/commandExecution/requestApproval";
+        let mut emit = async |frames: &[Value]| {
+            server.emit_inbound(frames).await;
+            // Paused time advances only once the reader has handled every frame.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+
+        emit(&[json!({"id": 0, "method": approval, "params": {"threadId": "thr_w"}})]).await;
+        assert!(waiting_while_router_locked(&thread), "root request pending");
+
+        emit(&[json!({"method": "serverRequest/resolved", "params": {"threadId": "thr_w", "requestId": 0}})]).await;
+        assert!(
+            !waiting_while_router_locked(&thread),
+            "root request resolved"
+        );
+
+        let announce = json!({"type": "subAgentActivity", "id": "c1", "kind": "started", "agentThreadId": "thr_w_child", "agentPath": "/root/worker"});
+        emit(&[
+            json!({"method": "item/started", "params": {"threadId": "thr_w", "turnId": "t1", "item": announce}}),
+            json!({"id": 1, "method": approval, "params": {"threadId": "thr_w_child"}}),
+        ])
+        .await;
+        assert!(
+            waiting_while_router_locked(&thread),
+            "subagent request pending"
+        );
+
+        emit(&[json!({"method": "thread/closed", "params": {"threadId": "thr_w_child"}})]).await;
+        assert!(
+            !waiting_while_router_locked(&thread),
+            "subagent request cancelled"
+        );
     }
 }

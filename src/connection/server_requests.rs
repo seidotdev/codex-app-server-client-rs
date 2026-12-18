@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use codex_codes::protocol::methods;
@@ -120,14 +121,6 @@ impl ServerRequestRouter {
         self.notices.clone()
     }
 
-    /// Server requests from root `thread_id` or its subagents still waiting for their handler
-    /// (spec §7.3).
-    pub(crate) fn pending_on_thread(&self, thread_id: &str) -> usize {
-        let table = lock(&self.table);
-        let on_thread = |in_flight: &&InFlight| in_flight.thread_id.as_deref() == Some(thread_id);
-        table.pending.values().filter(on_thread).count()
-    }
-
     /// Settles held server requests whose thread no handle claimed in time; returns the ids
     /// still owed [`unclaimed`]. One already answered, pending, or resolved is skipped.
     pub(crate) fn settle_orphans(&self, frames: Vec<InboundFrame>) -> Vec<RequestId> {
@@ -191,6 +184,24 @@ struct InFlight {
     /// The root thread, as in [`ServerRequestContext`].
     thread_id: Option<String>,
     subagent_thread_id: Option<String>,
+    _counted: Option<Counted>,
+}
+
+/// One request on its handle's pending count, which the handle reads without a lock (spec
+/// §7.3). Leaving the pending table, answered or cancelled, drops it.
+struct Counted(Arc<AtomicUsize>);
+
+impl Counted {
+    fn new(count: Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl Table {
@@ -228,13 +239,15 @@ impl Settled {
 }
 
 /// A server request, in wire order, once its thread is known: `thread_id` is the owning root,
-/// `None` for a threadless request. Blocking work goes through `Router::deliver`.
+/// `None` for a threadless request, and `pending_count` that root handle's count of pending
+/// requests. Blocking work goes through `Router::deliver`.
 pub(crate) fn route_server_request(
     router: &mut Router,
     id: RequestId,
     frame: InboundFrame,
     thread_id: Option<String>,
     subagent_thread_id: Option<String>,
+    pending_count: Option<Arc<AtomicUsize>>,
 ) {
     let table = Arc::clone(&router.server_requests.table);
     let mut table = lock(&table);
@@ -294,6 +307,7 @@ pub(crate) fn route_server_request(
             cancel: cancel.clone(),
             thread_id: thread_id.clone(),
             subagent_thread_id: subagent_thread_id.clone(),
+            _counted: pending_count.map(Counted::new),
         },
     );
     drop(table);

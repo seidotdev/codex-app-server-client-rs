@@ -100,3 +100,47 @@
 **Justification:** Enables fast, deterministic verification of framing edge cases, causal ordering, and approval cancellation in CI and downstream consumers without spawning a live CLI, while keeping experimental overlay drift machine-checkable.
 **Outcome:** applied
 **Ref:** initial commit
+
+## Q11 — review/wire-framing-and-seq — deviation
+
+**Question:** How must `wire_seq` assignment interact with burst delta coalescing, and how should oversized frames whose `id` or `threadId` appears past the first `64 KiB` be classified?
+**Options considered:** assign `wire_seq` per raw LF frame first (`WireSeqSpan` + optional `RawFrameObserver`) and run an `O(1)` bounded-depth streaming JSON envelope scanner across the entire spilled/drained line (isolating the thread on oversized lifecycle-critical frames and terminating only that connection if unattributable) / post-coalesce `wire_seq` and `64 KiB` prefix-only inspection
+**Chosen:** Stamp every raw LF frame with a monotonic `wire_seq` prior to intra-chunk delta coalescing (preserving `first_wire_seq..=last_wire_seq` and `frame_count` so sequence numbers are invariant to pipe chunk boundaries), and run a bounded-depth (`0..=2`) streaming JSON envelope scanner across all `16..=64 MiB` spilled and `> 64 MiB` drained frames to capture trailing `id`, `method`, and `params.threadId`; isolate the affected `ThreadHandle` (`CriticalFrameOversize`) if a lifecycle-critical notification such as `turn/completed` is dropped, and close only that single `Connection` if frame direction or ownership remains unattributable.
+**Decided-by:** human
+**Justification:** JSON field order allows large payload fields (such as `item` in `item/completed`) to precede `threadId` or `id` past `64 KiB`, and chunk-dependent `wire_seq` numbering breaks deterministic replay verification.
+**Outcome:** applied
+**Ref:** spec review v2
+**Supersedes:** Q4 — refines raw `wire_seq` ordering and replaces prefix-only oversize classification with full-line bounded-depth envelope scanning
+
+## Q12 — review/send-state-and-request-lanes — deviation
+
+**Question:** How should partial outbound writes, server-request concurrency overload, and `RequestId` deduplication across reconnects be handled?
+**Options considered:** three-state atomic send tracking (`NotStarted -> MaybeWritten -> Settled` sealing writer on partial writes) + three split server-request lanes (System/Auth, Tool Call, Human Prompt returning `-32000` without faking declines) + typed `RequestId` live-generation dedupe with zero cross-reconnect approval answer replay / post-flush boolean + single 32-slot pool + 128-entry cached approval replay
+**Chosen:** Track outbound writes via atomic `NotStarted -> MaybeWritten -> Settled` (atomic queue cancel yields `PreSend`; any started write that fails seals the writer to prevent half-frame concatenation and reports `Unanswered`); partition inbound server requests into separate System/Auth (`8`), Tool Execution (`32`), and Human Prompt (`128`) lanes that return `-32000` overload errors rather than fabricated user declines; key all request maps on typed `RequestId` (`Integer(7) != String("7")`) scoped strictly to a single live `(server_generation, attach_generation)`; and never auto-replay cached approval answers across reattachments.
+**Decided-by:** human
+**Justification:** Partial pipe writes and blind `RequestId`-only approval caches risk frame corruption and unauthorized command execution, while unapproved human cards must never starve system token refresh callbacks or masquerade as human denials.
+**Outcome:** applied
+**Ref:** spec review v2
+**Supersedes:** Q5 — replaces post-flush boolean, single 32-slot pool, and cached answer replay with 3-state send tracking, 3-lane isolation, and live-generation-only dedupe
+
+## Q13 — review/concurrent-open-and-backlog — deviation
+
+**Question:** How should concurrent `thread/start` calls claim early frames, and how should a shared connection handle a stalled thread consumer without blocking sibling threads or adding an SDK-internal disk queue?
+**Options considered:** bounded `UnroutedBuckets` keyed by real `threadId` claimed via `response.thread.id` + single-writer guard + `parentThreadId`-only subagent attribution + explicit global allowlist + two-level memory backlog shedding stalled co-tenants (`BacklogShed`) / single `OpeningSlot` + unbounded reader `await` or SDK-internal persistent overflow store
+**Chosen:** Hold early unclaimed thread notifications and server requests in bounded `UnroutedBuckets` keyed by real `threadId` and claim them atomically via `response.thread.id` inside `on_settled` while enforcing one active `ThreadHandle` writer per `threadId`; attribute nested subagents strictly via `parentThreadId` (never `forkedFromId`); gate `subscribe_global()` behind an explicit threadless allowlist; separate non-blocking `ThreadObserver` broadcasts from authoritative mailboxes; and enforce a two-level shared-connection memory backlog (`32 MiB`) that gives stalled co-tenants a short catch-up grace (`1.5s..=4.5s`) while sibling threads wait before shedding only the stalled `ThreadHandle` with an explicit `BacklogShed` reconciliation error (no SDK-internal persistent overflow store).
+**Decided-by:** human
+**Justification:** `thread/started` carries no client RPC ID so concurrent opens cannot rely on FIFO slots; blocking the shared reader stalls sibling `turn/interrupt` and RPC settlements, while an SDK-internal disk queue duplicates the host's authoritative timeline store.
+**Outcome:** applied
+**Ref:** spec review v2
+**Supersedes:** Q7 — replaces single opening slot and reader-blocking shared backpressure with `UnroutedBuckets` claiming, allowlisted global routing, and bounded co-tenant shedding
+
+## Q14 — review/watchdog-and-graded-pooling — tradeoff
+
+**Question:** How should hang detection account for human approval waits on shared servers, and how should routine credential rotation differ from credential revocation in `SharedServerPool`?
+**Options considered:** per-RPC and per-turn silence deadlines exempting `waitingOnApproval` / `waitingOnUserInput` + graded `Dedicated` vs `Shared` admission + `rotate_account` (`Draining`) vs `invalidate_account` (immediate teardown) / connection-wide silence timer and `Draining`-only account updates
+**Chosen:** Track watchdog deadlines per pending outbound RPC and per active turn while suspending a turn's transport hang clock whenever `ThreadActiveFlag` or active blocking server requests indicate `waitingOnApproval` / `waitingOnUserInput` (leaving human approval SLAs to the host); restrict `SharedServerPool` to workloads compatible with shared process containment (routing per-run hard-kill or sandboxed workloads to dedicated `Connection`s); and expose both `rotate_account` (non-disruptive `Draining`) and `invalidate_account` (immediate 4-step teardown).
+**Decided-by:** human
+**Justification:** Waiting for human approval is not a transport hang and sibling thread chatter must not mask a wedged RPC, while security revocations require immediate termination rather than graceful turn completion.
+**Outcome:** applied
+**Ref:** spec review v2
+**Supersedes:** Q8 — adds per-turn human-wait watchdog exemptions, graded dedicated-vs-pooled admission, and immediate `invalidate_account` teardown

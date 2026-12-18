@@ -219,3 +219,103 @@
 **Justification:** Avoids moving a user-authored file; the tickets carry the pointer.
 **Outcome:** applied
 **Ref:** .scratch/v0.1/issues/
+
+## Q22 — research/subagent-lineage — deviation
+
+**Question:** How are subagent child threads attributed when v2 Codex sends no child `thread/started` or `parentThreadId` (T3 fixture `subagent_v2_approval`)?
+**Options considered:** spec §7.2 `parentThreadId` route only / Orca item-based discovery (`subAgentActivity.agentThreadId`, `collabAgentToolCall.receiverThreadIds`) plus `parentThreadId`/`source.subAgent`
+**Chosen:** Item-based discovery plus explicit `parentThreadId`/`source.subAgent` metadata. Buffer unknown-thread frames even with no pending open, within the existing count/byte/TTL bounds, and flush them in wire order when lineage becomes known. Never infer lineage from `forkedFromId`.
+**Decided-by:** advisor
+**Justification:** Wire evidence shows the spec-only route never fires on v2.
+**Outcome:** applied
+**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+
+## Q23 — research/global-allowlist — deviation
+
+**Question:** Which threadless frames are global, and where do threadless server requests go?
+**Options considered:** spec allowlist as written / add `warning` and route threadless server requests to the connection policy
+**Chosen:** Add only threadless `warning` to the allowlist; keep `model/rerouted` gated by absence of `threadId`. Route `account/chatgptAuthTokens/refresh` and `attestation/generate` to the connection-level server-request policy (DeclineAll answers -32601). Drop other unowned notifications; never silently drop an unknown server request: answer -32601.
+**Decided-by:** advisor
+**Justification:** Threadless `warning` appears in recordings; threadless server requests would otherwise hang in UnroutedBuckets.
+**Outcome:** applied
+**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+
+## Q24 — research/route-before-decode — tradeoff
+
+**Question:** Route on typed decode or on the raw envelope?
+**Options considered:** typed decode / raw `params.threadId` and `result.thread.id` first
+**Chosen:** Extract routing keys and the authoritative `response.thread.id` from the raw envelope before typed decoding; keep synchronous claiming before the next frame.
+**Decided-by:** advisor
+**Justification:** codex-codes item enum has no catch-all; one new item type would break routing.
+**Outcome:** applied
+**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+
+## Q25 — research/response-decode-error — tradeoff
+
+**Question:** Which error when an RPC succeeds but its typed result fails to decode?
+**Options considered:** new `ClientError::ResponseDecode` / reuse an existing class
+**Chosen:** Add `ResponseDecode` (raw result kept as an inspectable field; decode details out of Display and logs). Not PreSend, RpcRefusal or Unanswered. Thread opens return the claimed `ThreadHandle` from the raw thread id despite history/item drift.
+**Decided-by:** advisor
+**Justification:** A claimed owner must not be stranded behind a decode error.
+**Outcome:** applied
+**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+
+## Q26 — research/exit-drain — tradeoff
+
+**Question:** Exit drain timing: Orca 1000 ms stdout wait, T3 250 ms exit wait, or spec?
+**Options considered:** spec 250 ms stdout drain / Orca / T3
+**Chosen:** Keep the spec: at most 250 ms stdout drain, with stderr and exit diagnostics collected within the exit coordination; a final response can still settle during the drain.
+**Decided-by:** advisor
+**Justification:** Spec already merges both peers' intent.
+**Outcome:** applied
+**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+
+## Q27 — research/stray-lines — tradeoff
+
+**Question:** Does a `{`-prefixed line that fails JSON parsing count as a pre-handshake stray line?
+**Options considered:** count as stray (T3) / ProtocolViolation even pre-handshake
+**Chosen:** ProtocolViolation even before initialization; only non-object banner lines get the bounded pre-handshake tolerance. Worker's pick was: count as stray.
+**Decided-by:** advisor
+**Justification:** Accepting corrupt protocol-looking frames would broaden the specified tolerance.
+**Outcome:** applied
+**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+
+## Q28 — research/codex-home-lock-key — tradeoff
+
+**Question:** What lock key when `CODEX_HOME` does not exist yet?
+**Options considered:** create the directory then stat / key by path
+**Chosen:** Create the effective `CODEX_HOME` before canonicalizing/statting it, using the actual launch environment; keep timeout/cancellation on lock acquisition; propagate filesystem failures.
+**Decided-by:** advisor
+**Justification:** Codex creates it on first run anyway; the inode key needs an existing directory.
+**Outcome:** applied
+**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+
+## Q29 — research/decline-malformed — tradeoff
+
+**Question:** How does DeclineAll answer a `MalformedKnown` server request?
+**Options considered:** refusal by method name / -32601
+**Chosen:** Select the schema-valid refusal by method name; unknown or unsupported methods get -32601.
+**Decided-by:** advisor
+**Justification:** Refusal payloads do not depend on params.
+**Outcome:** applied
+**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+
+## Q30 — research/dropped-open-cleanup — deviation
+
+**Question:** Port Orca's `thread/unsubscribe` when a thread-open caller drops before the reply?
+**Options considered:** port / skip
+**Chosen:** Port it, guarded by ownership: unwritten opens are cancelled without sending; a late successful reply best-effort unsubscribes only the orphan subscription, never an already attached owner with that id.
+**Decided-by:** advisor
+**Justification:** Prevents orphan subscriptions; not in the spec.
+**Outcome:** applied
+**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+
+## Q31 — research/batch-settlement — gate-resolution
+
+**Question:** How is §7.1's settle-before-mailbox rule implemented?
+**Options considered:** batch pre-scan / per-frame
+**Chosen:** Classify the read batch in wire order, run response `on_settled` and `serverRequest/resolved` effects before any blocking mailbox delivery, and hold ordered deliveries until then. Never reorder ordinary events across claims or resurrect an early server request already resolved in the batch. Verify with the specified replay cases.
+**Decided-by:** advisor
+**Justification:** Spec §7.1 requires settlement to precede mailbox waits.
+**Outcome:** applied
+**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md

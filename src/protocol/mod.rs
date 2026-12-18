@@ -9,7 +9,7 @@ use codex_codes::protocol::methods;
 use serde_json::Value;
 
 /// Threadless notifications about the account or the server, which every thread would share.
-const GLOBAL_NOTIFICATIONS: [&str; 8] = [
+const GLOBAL_NOTIFICATIONS: [&str; 9] = [
     methods::ACCOUNT_UPDATED,
     methods::ACCOUNT_LOGIN_COMPLETED,
     methods::ACCOUNT_RATE_LIMITS_UPDATED,
@@ -17,6 +17,8 @@ const GLOBAL_NOTIFICATIONS: [&str; 8] = [
     methods::MODEL_REROUTED,
     methods::CONFIG_WARNING,
     methods::DEPRECATION_NOTICE,
+    // Threadless `warning` is seen on the wire but missing from spec §4.2 (DECISIONS.md Q23).
+    methods::WARNING,
     methods::MCP_SERVER_STARTUP_STATUS_UPDATED,
 ];
 

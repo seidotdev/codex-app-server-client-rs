@@ -43,7 +43,8 @@ const EXIT_GRACE: Duration = Duration::from_secs(2);
 /// No shell is involved: `program` and `args` are passed as they are.
 #[derive(Debug, Clone)]
 pub struct LaunchSpec {
-    /// The `codex` binary; a bare name is looked up on `PATH`. Default `codex`.
+    /// The `codex` binary; a bare name is looked up on the child's `PATH`, and a relative path
+    /// is relative to `current_dir`. Default `codex`.
     pub program: PathBuf,
     /// Default `app-server --listen stdio://`. Global `-c key=value` overrides go before
     /// `app-server`.
@@ -144,7 +145,13 @@ impl LaunchSpec {
 /// that group once the connection is gone (see [`Spawned`]).
 // Ported from codex-codes cli.rs (`resolve_command`, `build_command_sync`).
 pub(crate) fn spawn(spec: &LaunchSpec) -> io::Result<ChildParts> {
-    let program = which::which(&spec.program).map_err(|_| io::ErrorKind::NotFound)?;
+    // Resolve as the child would: on its PATH, relative to its working directory.
+    let cwd = match &spec.current_dir {
+        Some(dir) => dir.clone(),
+        None => std::env::current_dir()?,
+    };
+    let program = which::which_in(&spec.program, spec.child_var("PATH"), cwd)
+        .map_err(|_| io::ErrorKind::NotFound)?;
     let mut command = Command::new(program);
     command
         .args(&spec.args)

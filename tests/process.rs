@@ -246,3 +246,31 @@ async fn dropping_the_connection_lets_codex_exit_on_stdin_eof_then_kills_its_pro
     let log = std::fs::read_to_string(home.path().join("starts")).unwrap();
     assert!(log.ends_with("eof\n"), "Codex saw stdin EOF first: {log:?}");
 }
+
+#[tokio::test]
+async fn the_program_is_found_on_the_child_path_and_relative_to_its_working_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let path = std::env::join_paths(std::iter::once(fixtures.clone()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .unwrap();
+
+    let mut on_path = mock(home.path(), "default", 0);
+    on_path.program = "mock-codex.sh".into();
+    if let EnvPolicy::InheritScrubbed(vars) = &mut on_path.env {
+        vars.push(("PATH".into(), path));
+    }
+    builder()
+        .spawn(on_path)
+        .await
+        .expect("found on the child's PATH");
+
+    let mut relative = mock(home.path(), "default", 0);
+    relative.program = "./mock-codex.sh".into();
+    relative.current_dir = Some(fixtures);
+    builder()
+        .spawn(relative)
+        .await
+        .expect("found relative to the child's working directory");
+}

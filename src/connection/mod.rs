@@ -111,7 +111,8 @@ impl ConnectionBuilder {
     /// tried, up to 3 attempts in all. Any other start failure, or the last one, returns
     /// `StartupFailed`; a refusal of `initialize` returns as `RpcRefusal`. Dropping the
     /// future leaves the queue or kills the child, so a caller bounds the wait with
-    /// `tokio::time::timeout`. The child is killed when the connection is gone.
+    /// `tokio::time::timeout`. Once the connection is gone, Codex gets 2 s to exit on its stdin
+    /// EOF; then its process group, with any MCP server or command it started, is killed.
     pub async fn spawn(self, spec: LaunchSpec) -> Result<Connection, ClientError> {
         startup_lock::start(self, spec).await
     }

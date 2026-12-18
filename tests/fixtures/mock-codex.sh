@@ -10,6 +10,12 @@ if [ "$MOCK_CODEX" = sqlite ] && [ "$attempt" -le "$MOCK_FAILURES" ]; then
     exit 1
 fi
 
+# Stands in for an MCP server Codex starts: it outlives Codex unless its process group dies.
+if [ "$MOCK_CODEX" = group ]; then
+    sleep 30 </dev/null >/dev/null 2>&1 &
+    echo $! >"$CODEX_HOME/grandchild"
+fi
+
 while IFS= read -r line; do
     id=$(printf '%s\n' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
     case "$line" in
@@ -34,3 +40,4 @@ while IFS= read -r line; do
         ;;
     esac
 done
+echo eof >>"$CODEX_HOME/starts"

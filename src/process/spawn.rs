@@ -6,6 +6,7 @@ use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
 
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
@@ -34,6 +35,9 @@ const SCRUBBED: &[&str] = &[
     "GIT_INTERNAL_SUPER_PREFIX",
 ];
 const SCRUBBED_PREFIX: &str = "CLAUDE_CODE_";
+/// How long Codex gets to exit on its stdin EOF once the connection is gone, before its process
+/// group is killed.
+const EXIT_GRACE: Duration = Duration::from_secs(2);
 
 /// How [`ConnectionBuilder::spawn`](crate::ConnectionBuilder::spawn) starts `codex app-server`.
 /// No shell is involved: `program` and `args` are passed as they are.
@@ -136,7 +140,8 @@ impl LaunchSpec {
     }
 }
 
-/// Starts the child: no shell, piped stdio, killed on drop, in its own process group on Unix.
+/// Starts the child: no shell, piped stdio, in its own process group on Unix, and killed with
+/// that group once the connection is gone (see [`Spawned`]).
 // Ported from codex-codes cli.rs (`resolve_command`, `build_command_sync`).
 pub(crate) fn spawn(spec: &LaunchSpec) -> io::Result<ChildParts> {
     let program = which::which(&spec.program).map_err(|_| io::ErrorKind::NotFound)?;
@@ -165,8 +170,66 @@ pub(crate) fn spawn(spec: &LaunchSpec) -> io::Result<ChildParts> {
     }
     #[cfg(unix)]
     command.process_group(0);
-    let child = command.spawn()?;
-    Ok(ChildParts::from_child(child).expect("stdio is piped"))
+    let mut child = command.spawn()?;
+    let (Some(stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        unreachable!("stdio is piped");
+    };
+    let mut spawned = Spawned(Some(child));
+    Ok(ChildParts {
+        stdin,
+        stdout,
+        stderr,
+        wait_exit: Box::pin(async move { spawned.wait().await }),
+    })
+}
+
+/// The spawned child, owned by `wait_exit`. Dropped with the connection while the child still
+/// runs, it gives Codex [`EXIT_GRACE`] to exit on its stdin EOF, then SIGKILLs the whole
+/// process group, so MCP servers and sandboxed commands Codex started die with it (spec §9.1).
+struct Spawned(Option<Child>);
+
+impl Spawned {
+    async fn wait(&mut self) -> io::Result<ExitStatus> {
+        match &mut self.0 {
+            Some(child) => child.wait().await,
+            None => unreachable!("only Drop takes the child"),
+        }
+    }
+}
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        let Some(mut child) = self.0.take() else {
+            return;
+        };
+        // Reaped: its process group id may already belong to another group.
+        if child.id().is_none() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            kill_group(&mut child);
+            return;
+        };
+        runtime.spawn(async move {
+            // Codex stays unreaped meanwhile, so its group id cannot be reused.
+            tokio::time::sleep(EXIT_GRACE).await;
+            kill_group(&mut child);
+            let _ = child.wait().await;
+        });
+    }
+}
+
+/// SIGKILLs the process group the unreaped `child` leads; elsewhere kills the child alone.
+fn kill_group(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok()) {
+        // SAFETY: `killpg` only sends a signal; the unreaped leader keeps the group id ours.
+        unsafe { libc::killpg(pid, libc::SIGKILL) };
+        return;
+    }
+    let _ = child.start_kill();
 }
 
 fn scrubbed(name: &OsStr) -> bool {

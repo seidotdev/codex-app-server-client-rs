@@ -219,3 +219,30 @@ async fn replies_and_stderr_within_250_ms_of_the_exit_still_count() {
         Some("thread 'main' panicked at src/main.rs:1:5\nthread 'main' panicked at src/main.rs:1:5:\nboom\n")
     );
 }
+
+#[tokio::test]
+async fn dropping_the_connection_lets_codex_exit_on_stdin_eof_then_kills_its_process_group() {
+    let home = tempfile::tempdir().unwrap();
+    let connection = builder()
+        .spawn(mock(home.path(), "group", 0))
+        .await
+        .expect("the handshake succeeds");
+    let grandchild: libc::pid_t = std::fs::read_to_string(home.path().join("grandchild"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    drop(connection);
+    let start = std::time::Instant::now();
+    // SAFETY: signal 0 only checks that the process exists.
+    while unsafe { libc::kill(grandchild, 0) } == 0 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "a process Codex started outlived the connection"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let log = std::fs::read_to_string(home.path().join("starts")).unwrap();
+    assert!(log.ends_with("eof\n"), "Codex saw stdin EOF first: {log:?}");
+}

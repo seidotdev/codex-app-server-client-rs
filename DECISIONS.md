@@ -199,3 +199,23 @@
 **Outcome:** applied
 **Ref:** spec review v3
 **Supersedes:** Q6, Q9 — removes `request_floor`, `windows-sys`, `Redactor`, and custom gateway JSON unwrapping from v0.1 while retaining Codex-specific startup retry, exit drain, `StderrRing` panic parsing, 4-class `ClientError`, and zero-payload logging
+
+## Q20 — implement-spec/ticket-graph — tradeoff
+
+**Question:** Should tickets 06 (thread routing) and 07 (server requests) run in parallel after ticket 05, given both extend the reader/router in `connection/actor.rs`?
+**Options considered:** parallel, with ticket 05 defining separate hook points (`route_notification` / `route_server_request` / `on_settled`) / serialize 07 after 06 to avoid merge conflicts
+**Chosen:** Parallel; ticket 05 must expose the separate hook points.
+**Decided-by:** advisor
+**Justification:** Saves one ticket of wall time; conflicts stay small when each ticket fills its own hook.
+**Outcome:** applied
+**Ref:** .scratch/v0.1/issues/05-connection-core.md
+
+## Q21 — implement-spec/tracker-layout — tradeoff
+
+**Question:** Should the spec move to `.scratch/v0.1/spec.md` to match the local issue-tracker convention?
+**Options considered:** keep `.scratch/spec.md` and put tickets in `.scratch/v0.1/issues/` / move the spec into the feature folder
+**Chosen:** Keep the spec in place; tickets live in `.scratch/v0.1/issues/` and point to `.scratch/spec.md`.
+**Decided-by:** advisor
+**Justification:** Avoids moving a user-authored file; the tickets carry the pointer.
+**Outcome:** applied
+**Ref:** .scratch/v0.1/issues/

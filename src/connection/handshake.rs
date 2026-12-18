@@ -38,7 +38,9 @@ pub(crate) async fn handshake(
         )
         .await?;
     let response: InitializeResponse = super::decode(methods::INITIALIZE, response)?;
-    actor.notify(methods::INITIALIZED, None).await?;
+    actor
+        .notify(methods::INITIALIZED, None, HANDSHAKE_TIMEOUT)
+        .await?;
     Ok(ServerInfo {
         version: server_version(&response.user_agent).map(str::to_owned),
         response,

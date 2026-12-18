@@ -205,9 +205,13 @@ impl Connection {
         Ok(response.result)
     }
 
-    /// Sends a notification to the server; returns once it is written and flushed.
+    /// Sends a notification to the server; returns once it is written and flushed, or fails
+    /// at the default deadline, like a request.
     pub async fn raw_notify(&self, method: &str, params: Option<Value>) -> Result<(), ClientError> {
-        self.inner.actor.notify(method, params).await
+        self.inner
+            .actor
+            .notify(method, params, default_timeout(method))
+            .await
     }
 
     /// Non-fatal connection events from now on. A subscriber that falls more than 64 behind

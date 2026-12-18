@@ -360,17 +360,26 @@ impl Actor {
             state: Arc::clone(&state),
             method,
         };
-        if registered {
+        // The deadline covers the wait for a queue slot: a stalled writer must not hang callers.
+        let deadline = Deadline::start(&self.shared, timeout);
+        let enqueued = !registered || {
             let outbound = Outbound {
                 bytes,
                 state: Some(state),
                 flushed: None,
             };
             // An error means the writer is sealed; closing settles the entry.
-            let _ = self.writer.send(outbound).await;
-        }
+            deadline.run(self.writer.send(outbound)).await.is_some()
+        };
+        let reply = if enqueued {
+            // The sender only drops unsent if a hook panicked on the reader.
+            let reply = deadline.run(&mut rx).await;
+            reply.map(|reply| reply.unwrap_or_else(|_| Err(lost_reply())))
+        } else {
+            None
+        };
 
-        let result = match self.wait_for_reply(&mut rx, timeout).await {
+        let result = match reply {
             Some(result) => result,
             // The reply or the close may have landed while the deadline was rechecked.
             None => match rx.try_recv() {
@@ -401,11 +410,14 @@ impl Actor {
     }
 
     /// Sends a notification in order with requests; returns once it is written and flushed,
-    /// so the startup lock opens only after `initialized` is out (spec §9.2).
+    /// so the startup lock opens only after `initialized` is out (spec §9.2). Past `timeout`,
+    /// a still-queued notification is never written (`PreSend`); one the writer started
+    /// returns `TransportExit` with `Timeout`.
     pub(crate) async fn notify(
         &self,
         method: &str,
         params: Option<Value>,
+        timeout: Duration,
     ) -> Result<(), ClientError> {
         if let Some(failure) = &self.shared.lock().closed {
             return Err(closed_before_send(method, failure));
@@ -415,43 +427,68 @@ impl Actor {
             params,
         });
         let (flushed, ack) = oneshot::channel();
+        let state = Arc::new(AtomicU8::new(NOT_STARTED));
         let outbound = Outbound {
             bytes,
-            state: None,
+            state: Some(Arc::clone(&state)),
             flushed: Some(flushed),
         };
-        self.writer
-            .send(outbound)
-            .await
-            .map_err(|_| pre_send(method, "connection closed before send"))?;
-        if ack.await.is_err() {
-            // The writer stopped before the frame was out; report why the connection closed.
-            self.shared.shutdown.cancelled().await;
-            let closed = self.shared.lock().closed.clone();
-            let failure = closed.unwrap_or_else(|| failure(TransportFailureKind::WriteFailed));
-            return Err(ClientError::TransportExit(Box::new(failure)));
+        let deadline = Deadline::start(&self.shared, timeout);
+        let flushed = match deadline.run(self.writer.send(outbound)).await {
+            Some(Err(_)) => return Err(pre_send(method, "connection closed before send")),
+            Some(Ok(())) => deadline.run(ack).await,
+            None => None,
+        };
+        match flushed {
+            Some(Ok(())) => Ok(()),
+            Some(Err(_)) => {
+                // The writer stopped before the frame was out; report why the connection closed.
+                self.shared.shutdown.cancelled().await;
+                let closed = self.shared.lock().closed.clone();
+                let failure = closed.unwrap_or_else(|| failure(TransportFailureKind::WriteFailed));
+                Err(ClientError::TransportExit(Box::new(failure)))
+            }
+            None if cancel_queued(&state) => Err(pre_send(method, "deadline expired before send")),
+            None => Err(ClientError::TransportExit(Box::new(failure(
+                TransportFailureKind::Timeout,
+            )))),
         }
-        Ok(())
+    }
+}
+
+/// A call's deadline, extended by the time the reader spends blocked on deliveries meanwhile
+/// (spec §6.1).
+struct Deadline<'a> {
+    shared: &'a Shared,
+    start: Instant,
+    paused_at_start: Duration,
+    timeout: Duration,
+}
+
+impl<'a> Deadline<'a> {
+    fn start(shared: &'a Shared, timeout: Duration) -> Self {
+        Self {
+            shared,
+            start: Instant::now(),
+            paused_at_start: shared.lock().paused.elapsed(),
+            timeout,
+        }
     }
 
-    /// Waits for the reply until `timeout` passes, extending the deadline by the time the
-    /// reader spent blocked on deliveries meanwhile (spec §6.1). `None` on expiry.
-    async fn wait_for_reply(
-        &self,
-        rx: &mut oneshot::Receiver<Result<Value, ClientError>>,
-        timeout: Duration,
-    ) -> Option<Result<Value, ClientError>> {
-        let start = Instant::now();
-        let paused_at_start = self.shared.lock().paused.elapsed();
-        let mut deadline = start + timeout;
+    fn instant(&self) -> Instant {
+        let paused = self.shared.lock().paused.elapsed() - self.paused_at_start;
+        self.start + self.timeout + paused
+    }
+
+    /// Runs `future` until the deadline; `None` on expiry.
+    async fn run<F: Future>(&self, future: F) -> Option<F::Output> {
+        tokio::pin!(future);
         loop {
-            if let Ok(reply) = tokio::time::timeout_at(deadline, &mut *rx).await {
-                // The sender only drops unsent if a hook panicked on the reader.
-                return Some(reply.unwrap_or_else(|_| Err(lost_reply())));
+            let deadline = self.instant();
+            if let Ok(output) = tokio::time::timeout_at(deadline, &mut future).await {
+                return Some(output);
             }
-            let paused = self.shared.lock().paused.elapsed() - paused_at_start;
-            deadline = start + timeout + paused;
-            if deadline <= Instant::now() {
+            if self.instant() <= Instant::now() {
                 return None;
             }
         }

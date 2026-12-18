@@ -202,6 +202,41 @@ async fn a_request_cancelled_while_queued_is_never_written() {
     assert!(next.is_ok());
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_full_writer_queue_does_not_outlast_request_or_notify_deadlines() {
+    let (_server, connection) = ReplayHarness::connect(builder()).await;
+    // Codex stops reading stdin: this frame stalls the writer mid-write, then 256 more fill
+    // the writer queue.
+    let stalls_writer = json!({"cursor": "x".repeat(200 * 1024)});
+    let mut queued = Vec::new();
+    for n in 0..=256 {
+        let connection = connection.clone();
+        let params = (n == 0).then(|| stalls_writer.clone());
+        queued.push(tokio::spawn(async move {
+            connection.raw_request("thread/list", params).await
+        }));
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    let request = connection.request_with_timeout("config/read", None, Duration::from_millis(50));
+    let timed_out = tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .expect("the request deadline covers the wait for a queue slot");
+    assert!(
+        matches!(timed_out, Err(ClientError::PreSend { ref method, .. }) if method == "config/read"),
+        "{timed_out:?}"
+    );
+    let notify = connection.raw_notify("mock/ping", None);
+    let timed_out = tokio::time::timeout(Duration::from_secs(60), notify)
+        .await
+        .expect("a notification has a deadline too");
+    assert!(
+        matches!(timed_out, Err(ClientError::PreSend { ref method, .. }) if method == "mock/ping"),
+        "{timed_out:?}"
+    );
+    drop(queued);
+}
+
 #[tokio::test]
 async fn an_oversize_frame_fails_in_flight_requests_as_unanswered() {
     let (mut server, connection) = ReplayHarness::connect(builder()).await;

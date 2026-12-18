@@ -5,7 +5,7 @@
 
 mod connection;
 mod error;
-mod protocol;
+pub mod protocol;
 mod thread;
 
 mod framing {

@@ -11,8 +11,8 @@ use sei_codex_app_server_client::protocol::codex_codes::{
 use sei_codex_app_server_client::protocol::InboundServerRequest;
 use sei_codex_app_server_client::replay::ReplayHarness;
 use sei_codex_app_server_client::{
-    Connection, ConnectionBuilder, ConnectionNotice, ServerRequestConfig, ServerRequestContext,
-    ServerRequestHandler, ThreadHandle,
+    ClientError, Connection, ConnectionBuilder, ConnectionNotice, ServerRequestConfig,
+    ServerRequestContext, ServerRequestHandler, ThreadHandle,
 };
 
 use serde_json::{json, Value};
@@ -489,4 +489,33 @@ async fn a_request_for_a_thread_nobody_claims_is_refused_at_the_ttl_on_an_idle_c
     assert_eq!(reply["error"]["code"], -32000);
     assert!(reply.get("result").is_none());
     assert!(asked.try_recv().is_err(), "never dispatched");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_open_that_times_out_unanswered_does_not_stop_ttl_refusals() {
+    let (mut server, connection) =
+        ReplayHarness::connect(builder(ServerRequestConfig::DeclineAll)).await;
+    // Codex takes the open and never answers it.
+    let (open, _) = tokio::join!(
+        connection.thread_start(ThreadStartParams::default()),
+        server.next_outbound(),
+    );
+    assert!(
+        matches!(open, Err(ClientError::Unanswered { .. })),
+        "{open:?}"
+    );
+
+    let approval = "item/commandExecution/requestApproval";
+    let reply = tokio::time::timeout(
+        Duration::from_secs(60),
+        ask(
+            &mut server,
+            json!(0),
+            approval,
+            json!({"threadId": "thr_nobody"}),
+        ),
+    )
+    .await
+    .expect("the held request is still refused at its TTL");
+    assert_eq!(reply["error"]["code"], -32000);
 }

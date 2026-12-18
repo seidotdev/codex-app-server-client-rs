@@ -392,16 +392,38 @@ fn claim(
     outcome: &Result<Value, ClientError>,
     connection: &Weak<Inner>,
     tx: oneshot::Sender<Result<ThreadHandle, ClientError>>,
+    pending: &AtomicBool,
 ) {
     if let Ok(result) = outcome {
         claim_reply(router, result, connection, tx);
+    }
+    end_pending_open(router, pending);
+    refuse_orphans(router);
+}
+
+/// Stops counting an open in `pending_opens`, once: at its reply, or when its caller gives up
+/// first. A late reply still runs [`claim`] for the orphan cleanup (DECISIONS.md Q30).
+fn end_pending_open(router: &mut Router, pending: &AtomicBool) {
+    if !pending.swap(false, Ordering::Relaxed) {
+        return;
     }
     let threads = &mut router.threads;
     threads.pending_opens -= 1;
     if threads.pending_opens == 0 {
         threads.unrouted.sweep();
     }
-    refuse_orphans(router);
+}
+
+/// Ends the pending open of a caller that stops waiting; the sweep timer answers any orphans.
+struct PendingOpen<'a> {
+    connection: &'a Connection,
+    pending: Arc<AtomicBool>,
+}
+
+impl Drop for PendingOpen<'_> {
+    fn drop(&mut self) {
+        end_pending_open(&mut self.connection.inner.actor.router(), &self.pending);
+    }
 }
 
 fn claim_reply(
@@ -539,8 +561,10 @@ impl Connection {
             .map_err(|_| pre_send(method, "params do not serialize to JSON"))?;
         let (tx, mut rx) = oneshot::channel();
         let connection = Arc::downgrade(&self.inner);
+        let pending = Arc::new(AtomicBool::new(true));
+        let hook_pending = Arc::clone(&pending);
         let on_settled: OnSettled =
-            Box::new(move |router, outcome| claim(router, outcome, &connection, tx));
+            Box::new(move |router, outcome| claim(router, outcome, &connection, tx, &hook_pending));
         {
             let mut router = self.inner.actor.router();
             let threads = &mut router.threads;
@@ -549,9 +573,13 @@ impl Connection {
                     thread_id: thread_id.to_owned(),
                 });
             }
-            // The request registers in this same poll, so its hook always runs to undo this.
+            // The reply hook or this guard, whichever comes first, undoes this.
             threads.pending_opens += 1;
         }
+        let _open = PendingOpen {
+            connection: self,
+            pending,
+        };
         let response = self
             .inner
             .actor

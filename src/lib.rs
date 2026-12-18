@@ -1,0 +1,30 @@
+//! Thin async multiplexed Rust client for the Codex app-server v2 protocol.
+//!
+//! Wire types come from [`codex_codes`]; this crate adds framing, routing of many
+//! threads over one connection, server-request handling, and a classified error model.
+
+mod connection;
+mod error;
+mod protocol;
+mod thread;
+
+mod framing {
+    mod lf_decoder;
+}
+
+mod process {
+    mod spawn;
+    mod startup_lock;
+    mod stderr_ring;
+}
+
+#[cfg(feature = "test-support")]
+mod replay;
+
+pub use error::{ClientError, QuotaClass, TransportFailure, TransportFailureKind};
+
+/// The exact `codex-codes` release this crate pins in `Cargo.toml`.
+pub const PINNED_CODEX_CODES_VERSION: &str = "0.169.41";
+
+/// The `codex` CLI release whose stable schema `codex-codes` was generated from and tested against.
+pub const TESTED_CODEX_CLI_VERSION: &str = "0.179.0";

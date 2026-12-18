@@ -186,6 +186,9 @@ struct Outbound {
 struct Shared {
     router: Mutex<Router>,
     shutdown: CancellationToken,
+    /// Fired by a notification cut off mid-frame: the writer stops at once and closes the
+    /// connection, as on a write error.
+    seal: CancellationToken,
     /// Process diagnostics and the exit drain; `None` for a bare byte stream.
     exit: Option<ExitDrain>,
 }
@@ -300,6 +303,7 @@ impl Actor {
         let shared = Arc::new(Shared {
             router: Mutex::new(router),
             shutdown: CancellationToken::new(),
+            seal: CancellationToken::new(),
             exit,
         });
         tokio::spawn(write_loop(writer, queue_rx, Arc::clone(&shared)));
@@ -411,7 +415,8 @@ impl Actor {
 
     /// Sends a notification in order with requests; returns once it is written and flushed,
     /// so the startup lock opens only after `initialized` is out (spec §9.2). Past `timeout`,
-    /// a still-queued notification is never written (`PreSend`); one the writer started
+    /// a still-queued notification is never written (`PreSend`); one the writer started is cut
+    /// off: the writer is sealed, the connection closes as on a write error, and the call
     /// returns `TransportExit` with `Timeout`.
     pub(crate) async fn notify(
         &self,
@@ -426,7 +431,7 @@ impl Actor {
             method: method.to_owned(),
             params,
         });
-        let (flushed, ack) = oneshot::channel();
+        let (flushed, mut ack) = oneshot::channel();
         let state = Arc::new(AtomicU8::new(NOT_STARTED));
         let outbound = Outbound {
             bytes,
@@ -436,23 +441,29 @@ impl Actor {
         let deadline = Deadline::start(&self.shared, timeout);
         let flushed = match deadline.run(self.writer.send(outbound)).await {
             Some(Err(_)) => return Err(pre_send(method, "connection closed before send")),
-            Some(Ok(())) => deadline.run(ack).await,
+            Some(Ok(())) => deadline.run(&mut ack).await,
             None => None,
         };
         match flushed {
-            Some(Ok(())) => Ok(()),
-            Some(Err(_)) => {
-                // The writer stopped before the frame was out; report why the connection closed.
-                self.shared.shutdown.cancelled().await;
-                let closed = self.shared.lock().closed.clone();
-                let failure = closed.unwrap_or_else(|| failure(TransportFailureKind::WriteFailed));
-                Err(ClientError::TransportExit(Box::new(failure)))
+            Some(Ok(())) => return Ok(()),
+            // The writer stopped before the frame was out.
+            Some(Err(_)) => {}
+            // Flushed just as the deadline passed.
+            None if ack.try_recv().is_ok() => return Ok(()),
+            None if cancel_queued(&state) => {
+                return Err(pre_send(method, "deadline expired before send"))
             }
-            None if cancel_queued(&state) => Err(pre_send(method, "deadline expired before send")),
-            None => Err(ClientError::TransportExit(Box::new(failure(
-                TransportFailureKind::Timeout,
-            )))),
+            // Cut off mid-frame: no later frame may follow it (spec §6.1).
+            None => self.shared.seal.cancel(),
         }
+        // Report why the connection closed.
+        self.shared.shutdown.cancelled().await;
+        let closed = self.shared.lock().closed.clone();
+        let failure = closed.unwrap_or_else(|| failure(TransportFailureKind::WriteFailed));
+        if cancel_queued(&state) {
+            return Err(closed_before_send(method, &failure));
+        }
+        Err(ClientError::TransportExit(Box::new(failure)))
     }
 }
 
@@ -551,10 +562,11 @@ async fn write_loop<W: AsyncWrite + Unpin>(
     mut queue: mpsc::Receiver<Outbound>,
     shared: Arc<Shared>,
 ) {
-    loop {
+    let kind = loop {
         let outbound = tokio::select! {
             biased;
             () = shared.shutdown.cancelled() => return,
+            () = shared.seal.cancelled() => break TransportFailureKind::Timeout,
             outbound = queue.recv() => match outbound {
                 Some(outbound) => outbound,
                 None => return,
@@ -575,20 +587,24 @@ async fn write_loop<W: AsyncWrite + Unpin>(
         let written = tokio::select! {
             biased;
             () = shared.shutdown.cancelled() => return,
+            () = shared.seal.cancelled() => break TransportFailureKind::Timeout,
             written = write_frame(&mut writer, &outbound.bytes) => written,
         };
         if written.is_err() {
-            break;
+            break TransportFailureKind::WriteFailed;
         }
         if let Some(flushed) = outbound.flushed {
             let _ = flushed.send(());
         }
-    }
+    };
     // Seal before closing: no later frame may follow the partial one.
     drop(writer);
     drop(queue);
-    tracing::warn!("codex stdin write failed; connection closed");
-    shared.end(TransportFailureKind::WriteFailed).await;
+    tracing::warn!(
+        ?kind,
+        "codex stdin write failed or timed out; connection closed"
+    );
+    shared.end(kind).await;
 }
 
 /// Closes a child-backed connection when its process exits, after the exit drain.

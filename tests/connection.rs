@@ -273,3 +273,57 @@ async fn an_unknown_server_request_is_answered_method_not_found() {
     assert_eq!(reply["id"], "srv-7");
     assert_eq!(reply["error"]["code"], -32601);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_notification_cut_off_mid_write_closes_the_connection_and_a_queued_one_is_never_sent() {
+    let (mut server, connection) = ReplayHarness::connect(builder()).await;
+    // Larger than the 64 KiB pipe, and the server never reads: the writer stalls mid-frame.
+    let stalls_writer = json!({"cursor": "x".repeat(200 * 1024)});
+
+    let notifies = async {
+        tokio::join!(
+            biased;
+            connection.raw_notify("mock/big", Some(stalls_writer)),
+            // Its deadline expires while it is still queued.
+            connection.raw_notify("mock/queued", None),
+            // Still queued, before its own deadline, when the writer is sealed.
+            async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                connection.raw_notify("mock/sealed", None).await
+            },
+        )
+    };
+    let (cut_off, queued, sealed_in) = tokio::time::timeout(Duration::from_secs(60), notifies)
+        .await
+        .expect("every notification returns");
+
+    assert!(
+        matches!(&cut_off, Err(ClientError::TransportExit(failure)) if failure.kind == TransportFailureKind::Timeout),
+        "{cut_off:?}"
+    );
+    for (expected, unsent) in [("mock/queued", queued), ("mock/sealed", sealed_in)] {
+        assert!(
+            matches!(&unsent, Err(ClientError::PreSend { method, .. }) if method == expected),
+            "{unsent:?}"
+        );
+    }
+    let later = tokio::time::timeout(
+        Duration::from_secs(1),
+        connection.raw_request("model/list", None),
+    )
+    .await
+    .expect("the closed connection refuses at once");
+    assert!(
+        matches!(later, Err(ClientError::PreSend { .. })),
+        "{later:?}"
+    );
+    // The stream ends inside the cut-off frame: no byte follows it.
+    let written = tokio::time::timeout(Duration::from_secs(5), server.read_outbound_to_end())
+        .await
+        .expect("the client closed its stream");
+    assert!(
+        !written.is_empty() && !written.contains(&b'\n'),
+        "{} bytes",
+        written.len()
+    );
+}

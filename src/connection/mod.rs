@@ -207,7 +207,8 @@ impl Connection {
     }
 
     /// Sends a notification to the server; returns once it is written and flushed, or fails
-    /// at the default deadline, like a request.
+    /// at the default deadline, like a request. One cut off mid-write by its deadline closes
+    /// the connection, so no later frame follows the partial one.
     pub async fn raw_notify(&self, method: &str, params: Option<Value>) -> Result<(), ClientError> {
         self.inner
             .actor

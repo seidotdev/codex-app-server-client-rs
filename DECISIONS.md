@@ -144,3 +144,58 @@
 **Outcome:** applied
 **Ref:** spec review v2
 **Supersedes:** Q8 — adds per-turn human-wait watchdog exemptions, graded dedicated-vs-pooled admission, and immediate `invalidate_account` teardown
+
+## Q15 — review-v3/defer-shared-pool — deviation
+
+**Question:** Should v0.1 bundle `SharedServerPool` and two-level co-tenant backlog shedding, or focus solely on a thread-multiplexed `Connection` until per-thread memory overhead is measured?
+**Options considered:** defer `SharedServerPool`, account draining, RSS polling, `KeptWork`, `RelayHandback`, and co-tenant backlog shedding to v0.2 while keeping `Connection` multiplexed across threads (`UnroutedBuckets`, `response.thread.id` claiming, single-writer guard, `parentThreadId` subagent attribution, allowlisted global stream, bounded mailbox backpressure) / ship full `SharedServerPool` in v0.1
+**Chosen:** Ship v0.1 with the thread-multiplexed `Connection` and `ThreadHandle` API only (no `pool` feature or `SharedServerPool`), deferring cross-session process pooling and co-tenant backlog shedding until per-thread memory delta is benchmarked under concurrent workloads.
+**Decided-by:** human
+**Justification:** Measured cold-start latency (`55-158 ms`) and idle RSS (`54-55 MiB`) are already small, most isolated background runs require dedicated process containment anyway, and preserving multi-thread routing on `Connection` locks in a forward-compatible public API without carrying unmeasured pool complexity in v0.1.
+**Outcome:** applied
+**Ref:** spec review v3
+**Supersedes:** Q2, Q8, Q13, Q14 — removes `SharedServerPool`, `RelayHandback`, and co-tenant backlog shedding from v0.1 while retaining multi-thread `Connection` routing, `UnroutedBuckets` claiming, single-writer guards, and global allowlisting
+
+## Q16 — review-v3/raw-escape-and-vendor-fallback — deviation
+
+**Question:** Should v0.1 maintain a typed `experimental` feature overlay for unstable Codex RPCs, and how should single-maintainer risk in `codex-codes` be mitigated?
+**Options considered:** drop the `experimental` feature/overlay in v0.1 in favor of stable `codex-codes` types (which already expose `InitializeCapabilities.extensions` and form elicitation flags) plus `raw_request` / `raw_notify`, and document an `Apache-2.0` vendoring fallback for `codex-codes` / maintain a hand-curated `experimental` overlay module
+**Chosen:** Omit the `experimental` Cargo feature and overlay structs in v0.1 (using `codex-codes` stable types plus `Connection::raw_request` / `raw_notify` for experimental methods), and document direct `Apache-2.0` vendoring of `codex-codes`'s pure-`serde` generated modules behind the crate's `protocol` re-exports if upstream ever stalls or regresses.
+**Decided-by:** human
+**Justification:** `InitializeCapabilities` already covers handshake capability extensions in stable `codex-codes`, partial coverage of 86 experimental methods adds churn for minimal gain, and `Apache-2.0` compatibility guarantees a zero-breakage vendoring escape hatch.
+**Outcome:** applied
+**Ref:** spec review v3
+**Supersedes:** Q3 — drops the `experimental` overlay feature in v0.1 while keeping `codex-codes` `types`, `raw_request`, and `MalformedKnown` schema-drift degradation
+
+## Q17 — review-v3/single-cap-framing — deviation
+
+**Question:** Should v0.1 implement three-tier streaming `FrameSpillSink` framing, full-line JSON envelope scanning, and pre-parse burst delta coalescing, or a single bounded in-memory frame cap?
+**Options considered:** single configurable `max_frame_bytes` (`64 MiB` default) LF-only `BytesMut` framer with raw `wire_seq` assignment and buffer capacity shrinking (closing the single connection on `> 64 MiB` so the host recovers via `thread/resume`, and deferring delta coalescing) / three-tier `16 MiB` + `16..=64 MiB` `FrameSpillSink` + `> 64 MiB` streaming JSON scanner + pre-parse delta coalescer
+**Chosen:** Use a single `max_frame_bytes` (`64 MiB` default) LF-only `BytesMut` framer that stamps raw `wire_seq` per frame, parses `<= 64 MiB` frames directly in memory (reclaiming buffer capacity afterward and leaving large-output blob outsourcing to the host), defers pre-parse delta coalescing, and closes that single `Connection` with `FrameTooLarge` / `Unanswered` if a frame exceeds `64 MiB` so the host recovers cleanly via `thread/resume`.
+**Decided-by:** human
+**Justification:** Across `76,651` measured Codex transcript lines (`314 MB`), the largest line was `3.56 MiB` (`0` lines `> 4 MiB`), making a three-tier streaming spill sink and custom JSON token scanner inside the thin transport client unnecessary complexity in v0.1.
+**Outcome:** applied
+**Ref:** spec review v3
+**Supersedes:** Q4, Q11 — replaces three-tier `FrameSpillSink`, streaming envelope scanner, and pre-parse delta coalescing with single-cap `64 MiB` LF framing and raw `wire_seq`
+
+## Q18 — review-v3/single-request-table-and-rpc-deadlines — deviation
+
+**Question:** Does v0.1 need three separate server-request concurrency lanes and an internal turn-level hang watchdog state machine?
+**Options considered:** single pending server-request table (`max_pending_server_requests = 256`) + per-RPC deadlines + exposed `(last_activity_at, is_waiting_on_human_or_request)` telemetry on `ThreadHandle` / three separate server-request lanes (`8 / 32 / 128`) + internal turn-level hang watchdog
+**Chosen:** Use a single live-connection pending server-request table (`256` default, keyed by typed `RequestId`, returning `-32000` on overflow without fabricating user denials, with `DeclineAll`, panic guard, and `serverRequest/resolved` `CancellationToken`), and enforce per-RPC timeouts in the client while exposing lock-free `(last_activity_at, is_waiting_on_human_or_request)` telemetry on `ThreadHandle` for the host's lease and hang policy.
+**Decided-by:** human
+**Justification:** Suspended Tokio futures awaiting human approval do not consume worker threads or starve auth callbacks under a `256`-entry cap, and delegating turn-level hang decisions to the host avoids two competing timeout engines.
+**Outcome:** applied
+**Ref:** spec review v3
+**Supersedes:** Q5, Q12, Q14 — consolidates three server-request lanes into one `256`-cap pending table and replaces internal turn-level hang timers with per-RPC deadlines plus thread activity telemetry (retaining 3-state send tracking and live-connection typed `RequestId` dedupe)
+
+## Q19 — review-v3/process-redaction-and-quota-boundary — deviation
+
+**Question:** Where should daemon hot-reattach (`request_floor`), multi-step process-tree containment, payload redaction, and custom gateway 429 unwrapping live?
+**Options considered:** keep `from_io` / `from_child_parts` clean without `request_floor`, keep Codex-specific `CODEX_HOME` `(dev, ino)` lock + 3x SQLite retry + `250ms` exit drain + `64 KiB` `StderrRing` panic parser + minimal default spawner in this crate (delegating cgroup/process-tree supervision, vault masking, and custom gateway 429 unwrapping to the host worker, with zero-payload client logging and `CodexErrorInfo`-only `QuotaClass`) / retain `AttachOptions(request_floor)`, 4-step process-group/Job-Object supervisor, `Redactor` trait, and recursive gateway JSON unwrapping inside this crate
+**Chosen:** Remove `request_floor` generation-reattach machinery (keeping clean `from_io` and `from_child_parts` entrypoints alongside a minimal safe `spawn` launcher, with crashes recovered via `thread/resume`), keep Codex-specific `CODEX_HOME` `(dev, ino)` locking, 3x SQLite retry, `250ms` exit `stdout` drain, and `64 KiB` `StderrRing` panic parsing in this crate while delegating unified process-tree/sandbox supervision and Windows Job Objects to the host worker, enforce zero-payload internal logging instead of a `Redactor` trait, and scope `QuotaClass` strictly to `CodexErrorInfo` mapping.
+**Decided-by:** human
+**Justification:** Persistent host workers do not reattach across `PR_SET_PDEATHSIG` boundaries; process-tree containment, secret vault masking, and custom proxy 429 parsing are shared across all host CLI providers and should be implemented once in the host worker rather than duplicated per client crate.
+**Outcome:** applied
+**Ref:** spec review v3
+**Supersedes:** Q6, Q9 — removes `request_floor`, `windows-sys`, `Redactor`, and custom gateway JSON unwrapping from v0.1 while retaining Codex-specific startup retry, exit drain, `StderrRing` panic parsing, 4-class `ClientError`, and zero-payload logging

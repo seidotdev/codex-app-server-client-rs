@@ -26,6 +26,7 @@ pub mod replay;
 
 pub use connection::{Connection, ConnectionBuilder, ServerRequestConfig};
 pub use error::{ClientError, QuotaClass, TransportFailure, TransportFailureKind};
+pub use thread::{ThreadEnvelope, ThreadHandle, ThreadOpen};
 
 /// The exact `codex-codes` release this crate pins in `Cargo.toml`.
 pub const PINNED_CODEX_CODES_VERSION: &str = "0.169.41";

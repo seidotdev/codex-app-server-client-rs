@@ -69,6 +69,7 @@ pub(crate) struct Router {
     server_version: Option<String>,
     pub(crate) drift: DriftDeduper,
     pub(crate) server_requests: ServerRequestRouter,
+    pub(crate) threads: thread::ThreadRouter,
 }
 
 impl Router {
@@ -261,6 +262,7 @@ impl Actor {
             server_version: None,
             drift: DriftDeduper::default(),
             server_requests,
+            threads: thread::ThreadRouter::default(),
         };
         let shared = Arc::new(Shared {
             router: Mutex::new(router),
@@ -273,6 +275,11 @@ impl Actor {
             writer: queue_tx,
             next_id: AtomicI64::new(1),
         }
+    }
+
+    /// Locks the router state; never hold it across an await.
+    pub(crate) fn router(&self) -> MutexGuard<'_, Router> {
+        self.shared.lock()
     }
 
     /// Sends a request and waits up to `timeout` (not counting reader pauses) for its reply.

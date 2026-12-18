@@ -4,7 +4,7 @@
 pub(crate) mod actor;
 mod handshake;
 mod server_requests;
-mod unrouted;
+pub(crate) mod unrouted;
 
 use std::fmt;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ use crate::error::ClientError;
 use crate::framing::lf_decoder::DEFAULT_MAX_FRAME_BYTES;
 
 /// Default deadline of a control request (spec §6.1).
-const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default deadline of `turn/interrupt` (spec §6.1).
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -173,7 +173,10 @@ fn default_timeout(method: &str) -> Duration {
 }
 
 /// Decodes a successful result; a mismatch keeps the raw result (DECISIONS.md Q25).
-fn decode<R: DeserializeOwned>(method: &str, response: JsonRpcResponse) -> Result<R, ClientError> {
+pub(crate) fn decode<R: DeserializeOwned>(
+    method: &str,
+    response: JsonRpcResponse,
+) -> Result<R, ClientError> {
     R::deserialize(&response.result).map_err(|error| ClientError::ResponseDecode {
         request_id: response.id,
         method: method.to_owned(),

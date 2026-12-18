@@ -319,3 +319,63 @@
 **Justification:** Spec §7.1 requires settlement to precede mailbox waits.
 **Outcome:** applied
 **Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+
+## Q32 — final/publish — irreversible-action
+
+**Question:** Push `feat/v0.1` and open a PR into `main`?
+**Options considered:** push + PR / keep local
+**Chosen:** Keep `feat/v0.1` local; skip push and PR.
+**Decided-by:** advisor
+**Justification:** Not needed to complete the implementation task; the tracker is local.
+**Outcome:** applied
+**Ref:** /tmp/codex-client-v0.1-final-report.md
+
+## Q33 — final/drop-grace — tradeoff
+
+**Question:** Make the 2 s drop grace configurable on `LaunchSpec`?
+**Options considered:** configurable / fixed
+**Chosen:** Keep the fixed 2 s grace; no option.
+**Decided-by:** advisor
+**Justification:** No caller needs it yet.
+**Outcome:** applied
+**Ref:** /tmp/codex-client-v0.1-final-report.md
+
+## Q34 — final/lock-free-waiting — deviation
+
+**Question:** Should `is_waiting_on_human_or_request()` stay router-locked (ticket 09) or be lock-free?
+**Options considered:** router lock / per-thread atomics
+**Chosen:** Lock-free per spec §7.3: per-thread atomic counters updated on dispatch, settlement, cancellation and close (subagent requests counted on the root); keep the server-status waiting flags.
+**Decided-by:** advisor
+**Justification:** Spec §7.3 requires lock-free telemetry for the host lease engine.
+**Outcome:** applied
+**Ref:** /tmp/codex-client-v0.1-final-report.md
+
+## Q35 — final/abort-cancelled-handlers — tradeoff
+
+**Question:** Abort a cancelled handler future that ignores its token?
+**Options considered:** leave running / drop or abort
+**Chosen:** Drop/abort the client-owned handler future after `serverRequest/resolved`, thread close or connection exit; keep token cancellation and late-answer suppression. Work the application spawned itself is out of scope.
+**Decided-by:** advisor
+**Justification:** A freed pending slot must not leave an indefinitely running client-owned task.
+**Outcome:** applied
+**Ref:** /tmp/codex-client-v0.1-final-report.md
+
+## Q36 — final/real-codex-smoke — gate-resolution
+
+**Question:** Smoke-test against the installed real `codex app-server`?
+**Options considered:** skip / bounded smoke test
+**Chosen:** Bounded ignored test through the crate: fresh temporary `CODEX_HOME`, `DeclineAll`, initialize/initialized, `account/read`, shutdown; no model turn, no credential changes. Report the actual CLI version separately from the pinned baseline.
+**Decided-by:** advisor
+**Justification:** All other tests use replay fixtures or a shell mock.
+**Outcome:** applied
+**Ref:** /tmp/codex-client-v0.1-final-report.md
+
+## Q37 — final/notify-timeout — deviation
+
+**Question:** What happens when a notification times out after the writer started writing it?
+**Options considered:** TransportExit with connection left open / seal writer and shut down
+**Chosen:** Seal the writer and initiate transport shutdown (same path as a write error, keeping the exit drain); never write a frame after a partial one; a provably unsent notification returns `PreSend`. Ticket tracker stays git-ignored (no tracked copies). The already-exited process-group limitation stays documented, not fixed (no host supervisor, no reused-pgid risk).
+**Decided-by:** advisor
+**Justification:** Reporting TransportExit while the connection stays open is inconsistent and risks frame concatenation.
+**Outcome:** applied
+**Ref:** /tmp/codex-client-v0.1-final-report.md

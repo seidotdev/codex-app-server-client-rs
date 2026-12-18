@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use codex_codes::protocol::methods;
 use codex_codes::{
     JsonRpcError, JsonRpcErrorData, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, RequestId,
 };
@@ -28,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use super::server_requests::{self, ServerRequestRouter};
 use crate::error::{ClientError, TransportFailure, TransportFailureKind};
 use crate::framing::lf_decoder::{LfDecoder, Line, READ_CHUNK_BYTES};
+use crate::process::stderr_ring::ExitDrain;
 use crate::protocol::DriftDeduper;
 use crate::thread;
 
@@ -81,15 +81,14 @@ impl Router {
 
     /// Queues the answer to server request `id`, in order with other deliveries.
     pub(crate) fn reply(&mut self, id: RequestId, outcome: Result<Value, JsonRpcErrorData>) {
-        let bytes = match outcome {
-            Ok(result) => encode(&JsonRpcResponse { id, result }),
-            Err(error) => encode(&JsonRpcError { error, id }),
-        };
-        let writer = self.writer.clone();
-        self.deliver(async move {
-            // Fails only when the connection is closed; the answer has nowhere to go.
-            let _ = writer.send(Outbound { bytes, state: None }).await;
-        });
+        let writer = self.reply_writer();
+        self.deliver(async move { writer.send(id, outcome).await });
+    }
+
+    /// A handle that answers server requests from tasks off the reader. Deliveries run only
+    /// after a read, so such tasks write directly.
+    pub(crate) fn reply_writer(&self) -> ReplyWriter {
+        ReplyWriter(self.writer.clone())
     }
 
     /// Ends stray-line tolerance before the reader reads the frame after `InitializeResponse`.
@@ -152,15 +151,39 @@ impl PendingRpc {
     }
 }
 
+/// Writes server-request answers to the writer queue; see [`Router::reply_writer`].
+#[derive(Clone)]
+pub(crate) struct ReplyWriter(mpsc::Sender<Outbound>);
+
+impl ReplyWriter {
+    pub(crate) async fn send(&self, id: RequestId, outcome: Result<Value, JsonRpcErrorData>) {
+        let bytes = match outcome {
+            Ok(result) => encode(&JsonRpcResponse { id, result }),
+            Err(error) => encode(&JsonRpcError { error, id }),
+        };
+        // Fails only when the connection is closed; the answer has nowhere to go.
+        let outbound = Outbound {
+            bytes,
+            state: None,
+            flushed: None,
+        };
+        let _ = self.0.send(outbound).await;
+    }
+}
+
 /// One encoded frame for the writer; `state` is set for requests only.
 struct Outbound {
     bytes: Vec<u8>,
     state: Option<Arc<AtomicU8>>,
+    /// Fired once the frame is written and flushed.
+    flushed: Option<oneshot::Sender<()>>,
 }
 
 struct Shared {
     router: Mutex<Router>,
     shutdown: CancellationToken,
+    /// Process diagnostics and the exit drain; `None` for a bare byte stream.
+    exit: Option<ExitDrain>,
 }
 
 impl Shared {
@@ -192,9 +215,7 @@ impl Shared {
                         server_requests::route_server_request(&mut router, id, inbound);
                     }
                     None => {
-                        if inbound.method == methods::SERVER_REQUEST_RESOLVED {
-                            server_requests::on_server_request_resolved(&mut router, &inbound);
-                        }
+                        server_requests::on_notification(&mut router, &inbound);
                         thread::route_notification(&mut router, inbound);
                     }
                 }
@@ -205,6 +226,15 @@ impl Shared {
             _ => tracing::warn!(wire_seq, "unclassifiable codex frame dropped"),
         }
         Ok(router.handshake_done)
+    }
+
+    /// Closes the connection, after the exit drain of a child-backed one (spec §9.3).
+    async fn end(&self, kind: TransportFailureKind) {
+        let failure = match &self.exit {
+            Some(exit) => exit.failure(kind, self.shutdown.cancelled()).await,
+            None => failure(kind),
+        };
+        self.close(failure);
     }
 
     /// Closes the connection once: fails every pending request and runs the close hooks.
@@ -246,6 +276,7 @@ impl Actor {
         writer: W,
         max_frame_bytes: usize,
         server_requests: ServerRequestRouter,
+        exit: Option<ExitDrain>,
     ) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -267,9 +298,11 @@ impl Actor {
         let shared = Arc::new(Shared {
             router: Mutex::new(router),
             shutdown: CancellationToken::new(),
+            exit,
         });
         tokio::spawn(write_loop(writer, queue_rx, Arc::clone(&shared)));
         tokio::spawn(read_loop(reader, max_frame_bytes, Arc::clone(&shared)));
+        tokio::spawn(exit_loop(Arc::clone(&shared)));
         Self {
             shared,
             writer: queue_tx,
@@ -328,6 +361,7 @@ impl Actor {
             let outbound = Outbound {
                 bytes,
                 state: Some(state),
+                flushed: None,
             };
             // An error means the writer is sealed; closing settles the entry.
             let _ = self.writer.send(outbound).await;
@@ -363,7 +397,8 @@ impl Actor {
         })
     }
 
-    /// Queues a notification; it is written in order with requests.
+    /// Sends a notification in order with requests; returns once it is written and flushed,
+    /// so the startup lock opens only after `initialized` is out (spec §9.2).
     pub(crate) async fn notify(
         &self,
         method: &str,
@@ -376,10 +411,24 @@ impl Actor {
             method: method.to_owned(),
             params,
         });
+        let (flushed, ack) = oneshot::channel();
+        let outbound = Outbound {
+            bytes,
+            state: None,
+            flushed: Some(flushed),
+        };
         self.writer
-            .send(Outbound { bytes, state: None })
+            .send(outbound)
             .await
-            .map_err(|_| pre_send(method, "connection closed before send"))
+            .map_err(|_| pre_send(method, "connection closed before send"))?;
+        if ack.await.is_err() {
+            // The writer stopped before the frame was out; report why the connection closed.
+            self.shared.shutdown.cancelled().await;
+            let closed = self.shared.lock().closed.clone();
+            let failure = closed.unwrap_or_else(|| failure(TransportFailureKind::WriteFailed));
+            return Err(ClientError::TransportExit(Box::new(failure)));
+        }
+        Ok(())
     }
 
     /// Waits for the reply until `timeout` passes, extending the deadline by the time the
@@ -491,12 +540,28 @@ async fn write_loop<W: AsyncWrite + Unpin>(
         if written.is_err() {
             break;
         }
+        if let Some(flushed) = outbound.flushed {
+            let _ = flushed.send(());
+        }
     }
     // Seal before closing: no later frame may follow the partial one.
     drop(writer);
     drop(queue);
     tracing::warn!("codex stdin write failed; connection closed");
-    shared.close(failure(TransportFailureKind::WriteFailed));
+    shared.end(TransportFailureKind::WriteFailed).await;
+}
+
+/// Closes a child-backed connection when its process exits, after the exit drain.
+async fn exit_loop(shared: Arc<Shared>) {
+    let Some(exit) = &shared.exit else {
+        return;
+    };
+    tokio::select! {
+        biased;
+        () = shared.shutdown.cancelled() => return,
+        () = exit.exited() => {}
+    }
+    shared.end(TransportFailureKind::ProcessExit).await;
 }
 
 async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> std::io::Result<()> {
@@ -517,7 +582,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
     if kind != TransportFailureKind::Eof {
         tracing::warn!(?kind, "codex stdout broke the protocol; connection closed");
     }
-    shared.close(failure(kind));
+    shared.end(kind).await;
 }
 
 async fn read_frames<R: AsyncRead + Unpin>(

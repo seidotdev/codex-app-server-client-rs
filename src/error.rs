@@ -160,6 +160,8 @@ pub enum TransportFailureKind {
     Timeout,
     /// The child process exited.
     ProcessExit,
+    /// Starting the child failed: `CODEX_HOME` setup, binary lookup, or spawn.
+    Spawn(std::io::ErrorKind),
 }
 
 /// Quota signal carried by a `CodexErrorInfo`, for the host's cooldown policy.

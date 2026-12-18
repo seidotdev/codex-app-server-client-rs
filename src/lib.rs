@@ -16,16 +16,20 @@ mod framing {
 }
 
 mod process {
-    mod spawn;
-    mod startup_lock;
-    mod stderr_ring;
+    pub(crate) mod spawn;
+    pub(crate) mod startup_lock;
+    pub(crate) mod stderr_ring;
 }
 
 #[cfg(feature = "test-support")]
 pub mod replay;
 
-pub use connection::{Connection, ConnectionBuilder, ServerRequestConfig};
+pub use connection::{
+    Connection, ConnectionBuilder, ConnectionNotice, ServerRequestConfig, ServerRequestContext,
+    ServerRequestHandler,
+};
 pub use error::{ClientError, QuotaClass, TransportFailure, TransportFailureKind};
+pub use process::spawn::{ChildParts, EnvPolicy, LaunchSpec};
 pub use thread::{ThreadEnvelope, ThreadHandle, ThreadOpen};
 
 /// The exact `codex-codes` release this crate pins in `Cargo.toml`.

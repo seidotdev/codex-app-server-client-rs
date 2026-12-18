@@ -9,7 +9,7 @@ mod protocol;
 mod thread;
 
 mod framing {
-    mod lf_decoder;
+    pub(crate) mod lf_decoder;
 }
 
 mod process {

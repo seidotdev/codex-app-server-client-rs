@@ -16,9 +16,9 @@ mod framing {
 }
 
 mod process {
-    mod spawn;
-    mod startup_lock;
-    mod stderr_ring;
+    pub(crate) mod spawn;
+    pub(crate) mod startup_lock;
+    pub(crate) mod stderr_ring;
 }
 
 #[cfg(feature = "test-support")]
@@ -26,6 +26,7 @@ pub mod replay;
 
 pub use connection::{Connection, ConnectionBuilder, ServerRequestConfig};
 pub use error::{ClientError, QuotaClass, TransportFailure, TransportFailureKind};
+pub use process::spawn::{ChildParts, EnvPolicy, LaunchSpec};
 
 /// The exact `codex-codes` release this crate pins in `Cargo.toml`.
 pub const PINNED_CODEX_CODES_VERSION: &str = "0.169.41";

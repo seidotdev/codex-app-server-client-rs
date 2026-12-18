@@ -1,5 +1,5 @@
-//! `Connection` (cheap `Arc` clone) and `ConnectionBuilder` (`from_io`; the process tickets add
-//! `from_child_parts` and `spawn`).
+//! `Connection` (cheap `Arc` clone) and `ConnectionBuilder` (`from_io`, `from_child_parts`,
+//! `spawn`).
 
 pub(crate) mod actor;
 mod handshake;
@@ -23,6 +23,9 @@ pub use server_requests::ServerRequestConfig;
 
 use crate::error::ClientError;
 use crate::framing::lf_decoder::DEFAULT_MAX_FRAME_BYTES;
+use crate::process::spawn::{ChildParts, LaunchSpec};
+use crate::process::startup_lock;
+use crate::process::stderr_ring::ExitDrain;
 
 /// Default deadline of a control request (spec §6.1).
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -30,6 +33,7 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Configures a [`Connection`]. The client identity and the server-request policy are required.
+#[derive(Clone)]
 pub struct ConnectionBuilder {
     client_info: ClientInfo,
     capabilities: Option<InitializeCapabilities>,
@@ -67,11 +71,55 @@ impl ConnectionBuilder {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        self.connect(reader, writer, None).await
+    }
+
+    /// Drives a `codex app-server` process the host started and completes the handshake. Its
+    /// stderr feeds a bounded 64 KiB ring. When the process exits or its stdin breaks, replies
+    /// it already wrote still settle for up to 250 ms; then pending requests fail with the exit
+    /// status and a stderr excerpt, panic locations first.
+    pub async fn from_child_parts<I, O, E>(
+        self,
+        parts: ChildParts<I, O, E>,
+    ) -> Result<Connection, ClientError>
+    where
+        I: AsyncWrite + Unpin + Send + 'static,
+        O: AsyncRead + Unpin + Send + 'static,
+        E: AsyncRead + Unpin + Send + 'static,
+    {
+        let exit = ExitDrain::start(parts.stderr, parts.wait_exit);
+        self.connect(parts.stdout, parts.stdin, Some(exit)).await
+    }
+
+    /// Starts `codex app-server` as [`spec`](LaunchSpec) says and completes the handshake.
+    ///
+    /// Starts on one `CODEX_HOME` run one at a time in this process, until `initialized` is
+    /// written; a missing `CODEX_HOME` is created first. When the process ends before the
+    /// handshake because Codex could not initialize its SQLite state, a fresh process is
+    /// tried, up to 3 attempts in all. Any other start failure, or the last one, returns
+    /// `StartupFailed`; a refusal of `initialize` returns as `RpcRefusal`. Dropping the
+    /// future leaves the queue or kills the child, so a caller bounds the wait with
+    /// `tokio::time::timeout`. The child is killed when the connection is gone.
+    pub async fn spawn(self, spec: LaunchSpec) -> Result<Connection, ClientError> {
+        startup_lock::start(self, spec).await
+    }
+
+    async fn connect<R, W>(
+        self,
+        reader: R,
+        writer: W,
+        exit: Option<ExitDrain>,
+    ) -> Result<Connection, ClientError>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let actor = actor::Actor::start(
             reader,
             writer,
             self.max_frame_bytes,
             server_requests::ServerRequestRouter::new(self.server_requests),
+            exit,
         );
         let params = InitializeParams {
             capabilities: self.capabilities,
@@ -140,7 +188,7 @@ impl Connection {
         Ok(response.result)
     }
 
-    /// Queues a notification to the server.
+    /// Sends a notification to the server; returns once it is written and flushed.
     pub async fn raw_notify(&self, method: &str, params: Option<Value>) -> Result<(), ClientError> {
         self.inner.actor.notify(method, params).await
     }

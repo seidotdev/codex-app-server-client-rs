@@ -1,18 +1,28 @@
-//! 64 KiB head/tail `StderrRing`, ANSI stripper, and Rust panic location parser.
-
-// shortcut: no caller until ticket 08 attaches the ring in `ConnectionBuilder`; remove this then.
-#![allow(dead_code)]
+//! 64 KiB head/tail `StderrRing`, ANSI stripper, Rust panic location parser, and the 250 ms
+//! exit drain of a child-backed connection.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::process::ExitStatus;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::time::Instant;
+use tokio_util::sync::{CancellationToken, DropGuard};
+
+use crate::error::{TransportFailure, TransportFailureKind};
 
 const CHUNK_BYTES: usize = 8 * 1024;
 const HEAD_BYTES: usize = 32 * 1024;
 const TAIL_BYTES: usize = 32 * 1024;
 const LINE_BYTES: usize = 4 * 1024;
 const MAX_PANICS: usize = 8;
+/// How long replies, stderr, and the exit status may still settle once the process goes away
+/// (spec §9.3).
+const EXIT_DRAIN: Duration = Duration::from_millis(250);
 
 /// What the ring holds at one moment, ANSI-stripped.
 #[derive(Debug)]
@@ -66,6 +76,114 @@ impl StderrRing {
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl StderrSnapshot {
+    /// Panic locations first, then the excerpt; `None` when stderr was empty.
+    fn into_excerpt(self) -> Option<String> {
+        let mut text: String = self
+            .panics
+            .iter()
+            .map(|panic| format!("{panic}\n"))
+            .collect();
+        text.push_str(&self.excerpt);
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+/// Stderr and exit status of a child-backed connection, and its exit drain: when stdout ends,
+/// stdin breaks, or the process exits, the connection waits up to 250 ms, counted from the
+/// first of these, before it fails pending requests (spec §9.3, DECISIONS.md Q26).
+pub(crate) struct ExitDrain {
+    ring: StderrRing,
+    stderr_done: CancellationToken,
+    exited: CancellationToken,
+    status: Arc<OnceLock<ExitStatus>>,
+    deadline: OnceLock<Instant>,
+    /// Stops the stderr and exit tasks; dropping `wait_exit` kills a `kill_on_drop` child.
+    _stop: DropGuard,
+}
+
+impl ExitDrain {
+    pub(crate) fn start(
+        stderr: impl AsyncRead + Unpin + Send + 'static,
+        wait_exit: Pin<Box<dyn Future<Output = io::Result<ExitStatus>> + Send>>,
+    ) -> Self {
+        let stop = CancellationToken::new();
+        let ring = StderrRing::default();
+        let stderr_done = CancellationToken::new();
+        let exited = CancellationToken::new();
+        let status = Arc::new(OnceLock::new());
+        let (stop_drain, drain_ring, done) = (stop.clone(), ring.clone(), stderr_done.clone());
+        tokio::spawn(async move {
+            tokio::select! {
+                () = stop_drain.cancelled() => {}
+                () = drain_ring.drain(stderr) => done.cancel(),
+            }
+        });
+        let (stop_wait, exit, exit_status) = (stop.clone(), exited.clone(), Arc::clone(&status));
+        tokio::spawn(async move {
+            tokio::select! {
+                () = stop_wait.cancelled() => {}
+                result = wait_exit => {
+                    if let Ok(status) = result {
+                        let _ = exit_status.set(status);
+                    }
+                    exit.cancel();
+                }
+            }
+        });
+        Self {
+            ring,
+            stderr_done,
+            exited,
+            status,
+            deadline: OnceLock::new(),
+            _stop: stop.drop_guard(),
+        }
+    }
+
+    pub(crate) async fn exited(&self) {
+        self.exited.cancelled().await;
+    }
+
+    /// The failure that closes the connection, after the drain: on stdout EOF it waits for
+    /// stderr and the exit status; on a broken stdin or an exit it waits for the reader to
+    /// reach stdout EOF (`reader_done`), so a reply written just before still settles.
+    pub(crate) async fn failure(
+        &self,
+        kind: TransportFailureKind,
+        reader_done: impl Future<Output = ()>,
+    ) -> TransportFailure {
+        let deadline = || *self.deadline.get_or_init(|| Instant::now() + EXIT_DRAIN);
+        match kind {
+            TransportFailureKind::Eof => {
+                let settled = async {
+                    tokio::join!(self.exited.cancelled(), self.stderr_done.cancelled());
+                };
+                let _ = tokio::time::timeout_at(deadline(), settled).await;
+            }
+            TransportFailureKind::WriteFailed | TransportFailureKind::ProcessExit => {
+                let _ = tokio::time::timeout_at(deadline(), reader_done).await;
+            }
+            // A protocol failure leaves nothing worth draining (Orca skips the drain too).
+            _ => {}
+        }
+        let exit_status = self.status.get().copied();
+        let kind = match kind {
+            TransportFailureKind::Eof | TransportFailureKind::WriteFailed
+                if exit_status.is_some() =>
+            {
+                TransportFailureKind::ProcessExit
+            }
+            kind => kind,
+        };
+        TransportFailure {
+            kind,
+            exit_status,
+            stderr_excerpt: self.ring.snapshot().into_excerpt(),
+        }
     }
 }
 

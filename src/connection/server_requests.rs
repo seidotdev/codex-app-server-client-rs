@@ -13,6 +13,7 @@ const METHOD_NOT_FOUND: i64 = -32601;
 
 /// How the connection answers requests the server sends to the client. There is no default:
 /// a headless caller opts into refusals explicitly.
+#[derive(Clone)]
 pub enum ServerRequestConfig {
     /// Refuse every server request.
     DeclineAll,

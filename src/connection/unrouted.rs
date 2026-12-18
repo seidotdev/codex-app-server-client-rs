@@ -86,6 +86,13 @@ impl UnroutedBuckets {
         bucket.frames
     }
 
+    /// Every held thread with its frames, in wire order.
+    pub(crate) fn held(&self) -> impl Iterator<Item = (&str, &[InboundFrame])> {
+        self.buckets
+            .iter()
+            .map(|(thread_id, bucket)| (thread_id.as_str(), bucket.frames.as_slice()))
+    }
+
     /// Drops the frames held for `thread_id`, keeping its server requests for `take_orphans`.
     // Ported from Orca codex-shared-server-unrouted.ts (discard, with its `drop` callback).
     pub(crate) fn discard(&mut self, thread_id: &str) {

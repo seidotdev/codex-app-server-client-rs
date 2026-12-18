@@ -414,3 +414,47 @@ async fn a_subagent_waiting_on_approval_marks_its_root_waiting() {
     next_events(&mut handle, 1).await;
     assert!(!handle.is_waiting_on_human_or_request());
 }
+
+#[tokio::test]
+async fn subagents_started_before_their_root_open_settles_are_linked_at_the_claim() {
+    let (mut server, connection) = ReplayHarness::connect(builder()).await;
+    let turn = |thread_id: &str, turn_id: &str| {
+        notification(
+            "turn/started",
+            json!({"threadId": thread_id, "turn": {"id": turn_id}}),
+        )
+    };
+    let (opened_thread, ()) = tokio::join!(
+        connection.thread_start(ThreadStartParams::default()),
+        async {
+            server.next_outbound().await;
+            server
+                .emit_inbound(&[
+                    started(json!({"id": "thr_p"})),
+                    started(json!({"id": "thr_p_child", "parentThreadId": "thr_p"})),
+                    turn("thr_p_child", "t1"),
+                    started(json!({"id": "thr_p_grandchild", "parentThreadId": "thr_p_child"})),
+                    notification(
+                        "thread/name/updated",
+                        json!({"threadId": "thr_p", "threadName": "root"}),
+                    ),
+                    json!({"id": 2, "result": opened("thr_p")}),
+                    turn("thr_p_child", "t2"),
+                ])
+                .await;
+        }
+    );
+
+    let mut handle = opened_thread.expect("thread opens").handle;
+    assert_eq!(
+        owned(&next_events(&mut handle, 6).await),
+        [
+            ("thread/started", None),
+            ("thread/started", Some("thr_p_child")),
+            ("turn/started", Some("thr_p_child")),
+            ("thread/started", Some("thr_p_grandchild")),
+            ("thread/name/updated", None),
+            ("turn/started", Some("thr_p_child")),
+        ]
+    );
+}

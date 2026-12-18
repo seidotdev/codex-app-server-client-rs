@@ -269,22 +269,10 @@ fn deliver(
 /// held frames before the announcing frame (DECISIONS.md Q22).
 // Ported from Orca src/main/codex/app-server/shared-servers/codex-shared-server-router.ts (discover, claimAnnouncedChildren).
 fn discover_subagents(router: &mut Router, thread_id: &str, frame: &InboundFrame) {
-    let Some(params) = frame.params.as_ref() else {
+    let Some((parent, children)) = lineage(thread_id, frame) else {
         return;
     };
-    let (parent, children) = if frame.method == methods::THREAD_STARTED {
-        (started_parent(params), vec![thread_id])
-    } else if frame.method.starts_with("item/") {
-        let item = params.get("item");
-        (
-            Some(thread_id),
-            item.map(announced_children).unwrap_or_default(),
-        )
-    } else {
-        return;
-    };
-    let threads = &router.threads;
-    let Some(root) = parent.and_then(|parent| threads.root_of(parent)) else {
+    let Some(root) = router.threads.root_of(parent) else {
         return;
     };
     let root = root.to_owned();
@@ -300,6 +288,62 @@ fn discover_subagents(router: &mut Router, thread_id: &str, frame: &InboundFrame
         for held in router.threads.unrouted.take(child) {
             route_to_thread(router, child.to_owned(), held);
         }
+    }
+}
+
+/// The parent and the subagents a frame on `thread_id` names, if any.
+fn lineage<'a>(thread_id: &'a str, frame: &'a InboundFrame) -> Option<(&'a str, Vec<&'a str>)> {
+    let params = frame.params.as_ref()?;
+    if frame.method == methods::THREAD_STARTED {
+        Some((started_parent(params)?, vec![thread_id]))
+    } else if frame.method.starts_with("item/") {
+        let item = params.get("item");
+        Some((thread_id, item.map(announced_children).unwrap_or_default()))
+    } else {
+        None
+    }
+}
+
+/// Links the held threads whose lineage leads to `root`, just claimed, then routes their and
+/// `root`'s held frames in wire order (DECISIONS.md Q22).
+fn flush_claimed(router: &mut Router, root: &str) {
+    let threads = &mut router.threads;
+    let edges: Vec<(String, String)> = threads
+        .unrouted
+        .held()
+        .flat_map(|(thread_id, frames)| frames.iter().filter_map(|frame| lineage(thread_id, frame)))
+        .flat_map(|(parent, children)| {
+            children
+                .into_iter()
+                .map(move |child| (parent.to_owned(), child.to_owned()))
+        })
+        .collect();
+    let mut family = vec![root.to_owned()];
+    let mut next = 0;
+    while let Some(parent) = family.get(next).cloned() {
+        next += 1;
+        for (_, child) in edges.iter().filter(|(from, _)| *from == parent) {
+            if !family.contains(child) && threads.root_of(child).is_none() {
+                tracing::debug!(thread_id = %child, root_thread_id = %root, "codex subagent linked");
+                threads
+                    .subagent_parents
+                    .insert(child.clone(), root.to_owned());
+                family.push(child.clone());
+            }
+        }
+    }
+    let mut held: Vec<_> = family
+        .into_iter()
+        .flat_map(|thread_id| {
+            let frames = threads.unrouted.take(&thread_id);
+            frames
+                .into_iter()
+                .map(move |frame| (thread_id.clone(), frame))
+        })
+        .collect();
+    held.sort_by_key(|(_, frame)| frame.wire_seq);
+    for (thread_id, frame) in held {
+        route_to_thread(router, thread_id, frame);
     }
 }
 
@@ -477,9 +521,7 @@ fn claim_reply(
     };
     threads.subagent_parents.remove(thread_id);
     threads.routes.insert(thread_id.to_owned(), route);
-    for held in threads.unrouted.take(thread_id) {
-        route_to_thread(router, thread_id.to_owned(), held);
-    }
+    flush_claimed(router, thread_id);
     let handle = ThreadHandle {
         thread_id: thread_id.to_owned(),
         connection: Connection { inner },

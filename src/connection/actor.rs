@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use codex_codes::protocol::methods;
 use codex_codes::{
     JsonRpcError, JsonRpcErrorData, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, RequestId,
 };
@@ -81,21 +80,14 @@ impl Router {
 
     /// Queues the answer to server request `id`, in order with other deliveries.
     pub(crate) fn reply(&mut self, id: RequestId, outcome: Result<Value, JsonRpcErrorData>) {
-        let bytes = match outcome {
-            Ok(result) => encode(&JsonRpcResponse { id, result }),
-            Err(error) => encode(&JsonRpcError { error, id }),
-        };
-        let writer = self.writer.clone();
-        self.deliver(async move {
-            // Fails only when the connection is closed; the answer has nowhere to go.
-            let _ = writer
-                .send(Outbound {
-                    bytes,
-                    state: None,
-                    flushed: None,
-                })
-                .await;
-        });
+        let writer = self.reply_writer();
+        self.deliver(async move { writer.send(id, outcome).await });
+    }
+
+    /// A handle that answers server requests from tasks off the reader. Deliveries run only
+    /// after a read, so such tasks write directly.
+    pub(crate) fn reply_writer(&self) -> ReplyWriter {
+        ReplyWriter(self.writer.clone())
     }
 
     /// Ends stray-line tolerance before the reader reads the frame after `InitializeResponse`.
@@ -158,6 +150,26 @@ impl PendingRpc {
     }
 }
 
+/// Writes server-request answers to the writer queue; see [`Router::reply_writer`].
+#[derive(Clone)]
+pub(crate) struct ReplyWriter(mpsc::Sender<Outbound>);
+
+impl ReplyWriter {
+    pub(crate) async fn send(&self, id: RequestId, outcome: Result<Value, JsonRpcErrorData>) {
+        let bytes = match outcome {
+            Ok(result) => encode(&JsonRpcResponse { id, result }),
+            Err(error) => encode(&JsonRpcError { error, id }),
+        };
+        // Fails only when the connection is closed; the answer has nowhere to go.
+        let outbound = Outbound {
+            bytes,
+            state: None,
+            flushed: None,
+        };
+        let _ = self.0.send(outbound).await;
+    }
+}
+
 /// One encoded frame for the writer; `state` is set for requests only.
 struct Outbound {
     bytes: Vec<u8>,
@@ -202,9 +214,7 @@ impl Shared {
                         server_requests::route_server_request(&mut router, id, inbound);
                     }
                     None => {
-                        if inbound.method == methods::SERVER_REQUEST_RESOLVED {
-                            server_requests::on_server_request_resolved(&mut router, &inbound);
-                        }
+                        server_requests::on_notification(&mut router, &inbound);
                         thread::route_notification(&mut router, inbound);
                     }
                 }

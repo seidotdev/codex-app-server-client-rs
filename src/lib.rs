@@ -24,7 +24,10 @@ mod process {
 #[cfg(feature = "test-support")]
 pub mod replay;
 
-pub use connection::{Connection, ConnectionBuilder, ServerRequestConfig};
+pub use connection::{
+    Connection, ConnectionBuilder, ConnectionNotice, ServerRequestConfig, ServerRequestContext,
+    ServerRequestHandler,
+};
 pub use error::{ClientError, QuotaClass, TransportFailure, TransportFailureKind};
 pub use process::spawn::{ChildParts, EnvPolicy, LaunchSpec};
 

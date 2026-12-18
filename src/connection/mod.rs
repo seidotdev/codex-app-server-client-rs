@@ -18,8 +18,11 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::broadcast;
 
-pub use server_requests::ServerRequestConfig;
+pub use server_requests::{
+    ConnectionNotice, ServerRequestConfig, ServerRequestContext, ServerRequestHandler,
+};
 
 use crate::error::ClientError;
 use crate::framing::lf_decoder::DEFAULT_MAX_FRAME_BYTES;
@@ -38,6 +41,7 @@ pub struct ConnectionBuilder {
     client_info: ClientInfo,
     capabilities: Option<InitializeCapabilities>,
     server_requests: ServerRequestConfig,
+    max_pending_server_requests: usize,
     max_frame_bytes: usize,
 }
 
@@ -48,6 +52,7 @@ impl ConnectionBuilder {
             client_info,
             capabilities: None,
             server_requests,
+            max_pending_server_requests: server_requests::DEFAULT_MAX_PENDING,
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
         }
     }
@@ -62,6 +67,13 @@ impl ConnectionBuilder {
     /// `FrameTooLarge`.
     pub fn max_frame_bytes(mut self, max_frame_bytes: usize) -> Self {
         self.max_frame_bytes = max_frame_bytes;
+        self
+    }
+
+    /// Most server requests a handler may hold at once, 256 by default. One more is answered
+    /// JSON-RPC -32000 with [`ConnectionNotice::ServerRequestOverloaded`].
+    pub fn max_pending_server_requests(mut self, max: usize) -> Self {
+        self.max_pending_server_requests = max;
         self
     }
 
@@ -114,20 +126,24 @@ impl ConnectionBuilder {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let actor = actor::Actor::start(
-            reader,
-            writer,
-            self.max_frame_bytes,
-            server_requests::ServerRequestRouter::new(self.server_requests),
-            exit,
+        let server_requests = server_requests::ServerRequestRouter::new(
+            self.server_requests,
+            self.max_pending_server_requests,
         );
+        let notices = server_requests.notices();
+        let actor =
+            actor::Actor::start(reader, writer, self.max_frame_bytes, server_requests, exit);
         let params = InitializeParams {
             capabilities: self.capabilities,
             client_info: self.client_info,
         };
         let server = handshake::handshake(&actor, params).await?;
         Ok(Connection {
-            inner: Arc::new(Inner { actor, server }),
+            inner: Arc::new(Inner {
+                actor,
+                server,
+                notices,
+            }),
         })
     }
 }
@@ -142,6 +158,7 @@ pub struct Connection {
 pub(crate) struct Inner {
     pub(crate) actor: actor::Actor,
     server: handshake::ServerInfo,
+    notices: broadcast::Sender<ConnectionNotice>,
 }
 
 impl Connection {
@@ -191,6 +208,12 @@ impl Connection {
     /// Sends a notification to the server; returns once it is written and flushed.
     pub async fn raw_notify(&self, method: &str, params: Option<Value>) -> Result<(), ClientError> {
         self.inner.actor.notify(method, params).await
+    }
+
+    /// Non-fatal connection events from now on. A subscriber that falls more than 64 behind
+    /// gets `Lagged`; the reader never waits for it.
+    pub fn subscribe_notices(&self) -> broadcast::Receiver<ConnectionNotice> {
+        self.inner.notices.subscribe()
     }
 
     /// The server's `initialize` reply.

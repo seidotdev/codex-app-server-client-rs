@@ -29,6 +29,8 @@ pub(crate) struct UnroutedBuckets {
     /// Threads whose frames were evicted while an open was pending.
     lost: HashSet<String>,
     lost_unknown: bool,
+    /// Server requests whose bucket was dropped; each is still owed an answer.
+    orphans: Vec<InboundFrame>,
 }
 
 struct Bucket {
@@ -57,7 +59,7 @@ impl UnroutedBuckets {
                 break;
             };
             let oldest = oldest.clone();
-            self.take(&oldest);
+            self.discard(&oldest);
             tracing::debug!(thread_id = %oldest, "unrouted codex frames evicted");
             if opens_pending {
                 if self.lost.len() < MAX_LOST_THREADS {
@@ -84,6 +86,21 @@ impl UnroutedBuckets {
         bucket.frames
     }
 
+    /// Drops the frames held for `thread_id`, keeping its server requests for `take_orphans`.
+    // Ported from Orca codex-shared-server-unrouted.ts (discard, with its `drop` callback).
+    pub(crate) fn discard(&mut self, thread_id: &str) {
+        let frames = self.take(thread_id);
+        let requests = frames
+            .into_iter()
+            .filter(|frame| frame.request_id.is_some());
+        self.orphans.extend(requests);
+    }
+
+    /// The held server requests dropped since the last call; none of them was answered.
+    pub(crate) fn take_orphans(&mut self) -> Vec<InboundFrame> {
+        std::mem::take(&mut self.orphans)
+    }
+
     /// `true` when frames for `thread_id` may have been evicted before its open settled.
     pub(crate) fn take_lost(&mut self, thread_id: &str) -> bool {
         self.lost.remove(thread_id) || self.lost_unknown
@@ -91,9 +108,6 @@ impl UnroutedBuckets {
 
     /// Call only with no open pending: nobody waits for evicted frames any more, and buckets past
     /// their TTL are dropped.
-    // shortcut: swept on hold and on open settle, no timer, so an idle connection keeps expired
-    // (still capped) buckets until its next frame; add a timer when held server requests need
-    // their -32000 on time (ticket 09).
     pub(crate) fn sweep(&mut self) {
         self.lost.clear();
         self.lost_unknown = false;
@@ -102,7 +116,7 @@ impl UnroutedBuckets {
                 break;
             }
             let thread_id = thread_id.clone();
-            self.take(&thread_id);
+            self.discard(&thread_id);
             tracing::debug!(thread_id = %thread_id, "unrouted codex frames expired");
         }
     }
@@ -122,6 +136,7 @@ mod tests {
             byte_len,
             method: "turn/started".into(),
             params: None,
+            request_id: None,
         }
     }
 

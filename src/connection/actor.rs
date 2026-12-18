@@ -2,8 +2,8 @@
 //!
 //! The reader task owns wire order. For each read it classifies every complete frame in wire
 //! order under the [`Router`] lock: a response settles at once and runs its [`OnSettled`] hook,
-//! a notification goes to [`thread::route_notification`], and a server request goes to
-//! [`server_requests::route_server_request`]. Hooks queue blocking work with
+//! and a notification or server request goes to [`thread::route_inbound`], which holds it until
+//! a thread handle claims its thread or hands it on. Hooks queue blocking work with
 //! [`Router::deliver`]; the reader awaits it only after the whole read is classified, so a
 //! full mailbox never delays a response that is already read (DECISIONS.md Q31).
 
@@ -33,6 +33,8 @@ use crate::thread;
 
 /// Capacity of the writer queue (spec §6.1).
 const WRITER_QUEUE: usize = 256;
+/// How often unclaimed frames are expired while the reader is idle.
+const SWEEP_EVERY: Duration = Duration::from_secs(1);
 
 // Send states of one outbound request (spec §6.1).
 const NOT_STARTED: u8 = 0;
@@ -55,6 +57,8 @@ pub(crate) struct InboundFrame {
     pub(crate) byte_len: usize,
     pub(crate) method: String,
     pub(crate) params: Option<Value>,
+    /// Set for a server request, so a held one can still be answered.
+    pub(crate) request_id: Option<RequestId>,
 }
 
 /// Connection state the reader routes with; every hook gets it under its lock.
@@ -202,23 +206,21 @@ impl Shared {
         let mut router = self.lock();
         match (frame.remove("method"), frame.remove("id")) {
             (Some(Value::String(method)), id) => {
+                let request_id = id
+                    .map(|id| RequestId::deserialize(&id))
+                    .transpose()
+                    .map_err(|_| TransportFailureKind::ProtocolViolation)?;
                 let inbound = InboundFrame {
                     wire_seq,
                     byte_len: bytes.len(),
                     method,
                     params: frame.remove("params"),
+                    request_id,
                 };
-                match id {
-                    Some(id) => {
-                        let id = RequestId::deserialize(&id)
-                            .map_err(|_| TransportFailureKind::ProtocolViolation)?;
-                        server_requests::route_server_request(&mut router, id, inbound);
-                    }
-                    None => {
-                        server_requests::on_notification(&mut router, &inbound);
-                        thread::route_notification(&mut router, inbound);
-                    }
+                if inbound.request_id.is_none() {
+                    server_requests::on_notification(&mut router, &inbound);
                 }
+                thread::route_inbound(&mut router, inbound);
             }
             (None, Some(id)) => {
                 router.settle_response(id, frame.remove("result"), frame.remove("error"));
@@ -303,6 +305,7 @@ impl Actor {
         tokio::spawn(write_loop(writer, queue_rx, Arc::clone(&shared)));
         tokio::spawn(read_loop(reader, max_frame_bytes, Arc::clone(&shared)));
         tokio::spawn(exit_loop(Arc::clone(&shared)));
+        tokio::spawn(sweep_loop(Arc::clone(&shared)));
         Self {
             shared,
             writer: queue_tx,
@@ -562,6 +565,25 @@ async fn exit_loop(shared: Arc<Shared>) {
         () = exit.exited() => {}
     }
     shared.end(TransportFailureKind::ProcessExit).await;
+}
+
+/// Expires unclaimed frames even when nothing is read, so a held server request gets its
+/// -32000 within a second of its bucket's TTL instead of never (spec §6.2.4).
+async fn sweep_loop(shared: Arc<Shared>) {
+    loop {
+        tokio::select! {
+            biased;
+            () = shared.shutdown.cancelled() => return,
+            () = tokio::time::sleep(SWEEP_EVERY) => {}
+        }
+        let (writer, owed) = {
+            let mut router = shared.lock();
+            (router.reply_writer(), thread::sweep_unrouted(&mut router))
+        };
+        for id in owed {
+            writer.send(id, Err(server_requests::unclaimed())).await;
+        }
+    }
 }
 
 async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> std::io::Result<()> {

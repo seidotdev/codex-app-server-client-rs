@@ -29,8 +29,9 @@ use crate::protocol::{thread_id_of, InboundServerRequest};
 const METHOD_NOT_FOUND: i64 = -32601;
 /// JSON-RPC "internal error".
 const INTERNAL_ERROR: i64 = -32603;
-/// Client-side overload; Codex uses -32001 for its own, so the two stay distinct.
-const OVERLOADED: i64 = -32000;
+/// Client-side refusal (overload, or no handle for the thread); Codex uses -32001 for its own
+/// overload, so the two stay distinct.
+const REFUSED: i64 = -32000;
 /// Default cap on server requests waiting for a handler (spec §8.2).
 pub(crate) const DEFAULT_MAX_PENDING: usize = 256;
 /// Reason given in every `DeclineAll` refusal that carries text.
@@ -71,6 +72,11 @@ pub trait ServerRequestHandler: Send + Sync {
 pub struct ServerRequestContext {
     /// The request's id, in its wire type: `7` and `"7"` are different requests.
     pub request_id: RequestId,
+    /// The root thread whose [`ThreadHandle`](crate::ThreadHandle) owns the request; `None`
+    /// for a threadless request such as `account/chatgptAuthTokens/refresh`.
+    pub thread_id: Option<String>,
+    /// The subagent thread that asked, when it is not the root.
+    pub subagent_thread_id: Option<String>,
     /// Fires when the answer is no longer wanted.
     pub cancel: CancellationToken,
 }
@@ -114,20 +120,46 @@ impl ServerRequestRouter {
         self.notices.clone()
     }
 
-    /// Server requests on `thread_id` still waiting for their handler (spec §7.3).
-    #[expect(
-        dead_code,
-        reason = "is_waiting_on_human_or_request lands in ticket 09"
-    )]
+    /// Server requests from root `thread_id` or its subagents still waiting for their handler
+    /// (spec §7.3).
     pub(crate) fn pending_on_thread(&self, thread_id: &str) -> usize {
         let table = lock(&self.table);
         let on_thread = |in_flight: &&InFlight| in_flight.thread_id.as_deref() == Some(thread_id);
         table.pending.values().filter(on_thread).count()
     }
 
-    /// Cancels the handlers waiting on `thread_id`'s requests; their answers are discarded.
+    /// Settles held server requests whose thread no handle claimed in time; returns the ids
+    /// still owed [`unclaimed`]. One already answered, pending, or resolved is skipped.
+    pub(crate) fn settle_orphans(&self, frames: Vec<InboundFrame>) -> Vec<RequestId> {
+        let mut table = lock(&self.table);
+        let mut owed = Vec::new();
+        for frame in frames {
+            let Some(id) = frame.request_id else {
+                continue;
+            };
+            if table.pending.contains_key(&id) || table.settled.contains(&id) {
+                continue;
+            }
+            tracing::warn!(
+                method = %frame.method,
+                request_id = %id,
+                wire_seq = frame.wire_seq,
+                "codex server request refused: no thread handle claimed its thread"
+            );
+            table.settled.insert(id.clone());
+            owed.push(id);
+        }
+        owed
+    }
+
+    /// Cancels the handlers waiting on requests from `thread_id`, or from any subagent when it
+    /// is a root; their answers are discarded.
     pub(crate) fn cancel_thread(&self, thread_id: &str) {
-        self.cancel_where(|in_flight| in_flight.thread_id.as_deref() == Some(thread_id));
+        self.cancel_where(|in_flight| {
+            [&in_flight.thread_id, &in_flight.subagent_thread_id]
+                .into_iter()
+                .any(|id| id.as_deref() == Some(thread_id))
+        });
     }
 
     fn cancel_where(&self, mut cancels: impl FnMut(&InFlight) -> bool) {
@@ -156,8 +188,9 @@ struct Table {
 
 struct InFlight {
     cancel: CancellationToken,
-    /// Read raw from params; subagent requests carry their own thread's id.
+    /// The root thread, as in [`ServerRequestContext`].
     thread_id: Option<String>,
+    subagent_thread_id: Option<String>,
 }
 
 impl Table {
@@ -194,8 +227,15 @@ impl Settled {
     }
 }
 
-/// Hook: a server request, in wire order. Blocking work goes through `Router::deliver`.
-pub(crate) fn route_server_request(router: &mut Router, id: RequestId, frame: InboundFrame) {
+/// A server request, in wire order, once its thread is known: `thread_id` is the owning root,
+/// `None` for a threadless request. Blocking work goes through `Router::deliver`.
+pub(crate) fn route_server_request(
+    router: &mut Router,
+    id: RequestId,
+    frame: InboundFrame,
+    thread_id: Option<String>,
+    subagent_thread_id: Option<String>,
+) {
     let table = Arc::clone(&router.server_requests.table);
     let mut table = lock(&table);
     if table.pending.contains_key(&id) || table.settled.contains(&id) {
@@ -221,10 +261,11 @@ pub(crate) fn route_server_request(router: &mut Router, id: RequestId, frame: In
             return;
         }
     };
-    let thread_id = thread_id_of(frame.params.as_ref()).map(str::to_owned);
     if table.pending.len() >= router.server_requests.max_pending {
         table.settled.insert(id.clone());
         drop(table);
+        // The thread that asked, as read from the frame.
+        let thread_id = subagent_thread_id.or(thread_id);
         tracing::warn!(
             method = %frame.method,
             request_id = %id,
@@ -239,7 +280,7 @@ pub(crate) fn route_server_request(router: &mut Router, id: RequestId, frame: In
         // No subscriber is fine: the notice is informational.
         let _ = router.server_requests.notices.send(notice);
         let error = JsonRpcErrorData {
-            code: OVERLOADED,
+            code: REFUSED,
             message: "client server-request capacity exceeded".into(),
             data: None,
         };
@@ -252,6 +293,7 @@ pub(crate) fn route_server_request(router: &mut Router, id: RequestId, frame: In
         InFlight {
             cancel: cancel.clone(),
             thread_id: thread_id.clone(),
+            subagent_thread_id: subagent_thread_id.clone(),
         },
     );
     drop(table);
@@ -259,12 +301,15 @@ pub(crate) fn route_server_request(router: &mut Router, id: RequestId, frame: In
         method = %frame.method,
         request_id = %id,
         thread_id,
+        subagent_thread_id,
         wire_seq = frame.wire_seq,
         "codex server request dispatched"
     );
     let request = InboundServerRequest::decode(&frame.method, frame.params, &mut router.drift);
     let context = ServerRequestContext {
         request_id: id.clone(),
+        thread_id,
+        subagent_thread_id,
         cancel,
     };
     let table = Arc::clone(&router.server_requests.table);
@@ -326,6 +371,16 @@ fn on_resolved(router: &mut Router, frame: &InboundFrame) {
 /// Hook: the connection closed. Pending requests are already failed.
 pub(crate) fn on_connection_closed(router: &mut Router, _failure: &TransportFailure) {
     router.server_requests.cancel_where(|_| true);
+}
+
+/// The answer to a held server request whose thread no handle claimed: a client-side refusal,
+/// never a decline a human did not give (spec §6.2.4).
+pub(crate) fn unclaimed() -> JsonRpcErrorData {
+    JsonRpcErrorData {
+        code: REFUSED,
+        message: "no thread handle claimed this request".into(),
+        data: None,
+    }
 }
 
 /// The `DeclineAll` answer, chosen by method name alone, so drifted params still get the

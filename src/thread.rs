@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 use codex_codes::protocol::methods;
 use codex_codes::{
-    ThreadCompactStartParams, ThreadCompactStartResponse, ThreadForkParams, ThreadForkResponse,
-    ThreadResumeParams, ThreadResumeResponse, ThreadRevertParams, ThreadRevertResponse,
-    ThreadStartParams, ThreadStartResponse, ThreadUnsubscribeParams, ThreadUnsubscribeResponse,
-    TurnInterruptParams, TurnInterruptResponse, TurnStartParams, TurnStartResponse,
-    TurnSteerParams, TurnSteerResponse,
+    RequestId, ThreadCompactStartParams, ThreadCompactStartResponse, ThreadForkParams,
+    ThreadForkResponse, ThreadResumeParams, ThreadResumeResponse, ThreadRevertParams,
+    ThreadRevertResponse, ThreadStartParams, ThreadStartResponse, ThreadUnsubscribeParams,
+    ThreadUnsubscribeResponse, TurnInterruptParams, TurnInterruptResponse, TurnStartParams,
+    TurnStartResponse, TurnSteerParams, TurnSteerResponse,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -24,6 +24,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::connection::actor::{pre_send, InboundFrame, OnSettled, Router};
+use crate::connection::server_requests;
 use crate::connection::unrouted::UnroutedBuckets;
 use crate::connection::{decode, Connection, Inner, CONTROL_TIMEOUT};
 use crate::error::{ClientError, TransportFailure};
@@ -123,28 +124,36 @@ impl ThreadRouter {
             .get(thread_id)
             .is_some_and(|route| !route.mailbox.is_closed())
     }
+}
 
-    /// Removes the route of `thread_id` when it still belongs to the handle with `state`.
-    fn detach(&mut self, thread_id: &str, state: &Arc<ThreadState>) {
-        if self
-            .routes
-            .get(thread_id)
-            .is_some_and(|route| Arc::ptr_eq(&route.state, state))
-        {
-            self.routes.remove(thread_id);
-            self.subagent_parents.retain(|_, root| root != thread_id);
-        }
+/// Removes the route of `thread_id` when it still belongs to the handle with `state`, and
+/// cancels the handlers of its and its subagents' requests (spec §8.2).
+fn detach(router: &mut Router, thread_id: &str, state: &Arc<ThreadState>) {
+    let threads = &mut router.threads;
+    if threads
+        .routes
+        .get(thread_id)
+        .is_some_and(|route| Arc::ptr_eq(&route.state, state))
+    {
+        threads.routes.remove(thread_id);
+        threads.subagent_parents.retain(|_, root| root != thread_id);
+        router.server_requests.cancel_thread(thread_id);
     }
 }
 
-/// Hook: a notification, in wire order, after any `serverRequest/resolved` effect.
-pub(crate) fn route_notification(router: &mut Router, frame: InboundFrame) {
+/// Hook: a notification or server request, in wire order, after any `serverRequest/resolved`
+/// effect.
+pub(crate) fn route_inbound(router: &mut Router, mut frame: InboundFrame) {
     match thread_id_of(frame.params.as_ref()) {
         Some(thread_id) => {
             let thread_id = thread_id.to_owned();
             route_to_thread(router, thread_id, frame);
         }
-        None => route_global(router, frame),
+        // Threadless server requests go to the connection-level policy (DECISIONS.md Q23).
+        None => match frame.request_id.take() {
+            Some(id) => server_requests::route_server_request(router, id, frame, None, None),
+            None => route_global(router, frame),
+        },
     }
 }
 
@@ -155,6 +164,29 @@ pub(crate) fn on_connection_closed(router: &mut Router, _failure: &TransportFail
     threads.subagent_parents.clear();
     threads.unrouted.clear();
     threads.global = None;
+}
+
+/// Hook: the reader is idle, so held server requests still expire on time. Returns the ids
+/// owed [`server_requests::unclaimed`].
+pub(crate) fn sweep_unrouted(router: &mut Router) -> Vec<RequestId> {
+    if router.threads.pending_opens == 0 {
+        router.threads.unrouted.sweep();
+    }
+    settle_orphans(router)
+}
+
+/// Settles held server requests whose frames were dropped; returns the ids owed an answer.
+fn settle_orphans(router: &mut Router) -> Vec<RequestId> {
+    let orphans = router.threads.unrouted.take_orphans();
+    router.server_requests.settle_orphans(orphans)
+}
+
+/// Answers held server requests whose frames were dropped, so Codex never waits on them
+/// (spec §6.2.4).
+fn refuse_orphans(router: &mut Router) {
+    for id in settle_orphans(router) {
+        router.reply(id, Err(server_requests::unclaimed()));
+    }
 }
 
 /// Threadless frames go to `subscribe_global()` only when allowlisted (spec §4.2).
@@ -190,6 +222,7 @@ fn route_to_thread(router: &mut Router, thread_id: String, frame: InboundFrame) 
             threads.unrouted.sweep();
         }
         threads.unrouted.hold(&thread_id, frame, opens_pending);
+        refuse_orphans(router);
         return;
     };
     let subagent_thread_id = (root != thread_id).then_some(thread_id);
@@ -200,12 +233,17 @@ fn deliver(
     router: &mut Router,
     root: &str,
     subagent_thread_id: Option<String>,
-    frame: InboundFrame,
+    mut frame: InboundFrame,
 ) {
     let Some(route) = router.threads.routes.get_mut(root) else {
         return;
     };
     route.state.touch();
+    if let Some(id) = frame.request_id.take() {
+        let root = Some(root.to_owned());
+        server_requests::route_server_request(router, id, frame, root, subagent_thread_id);
+        return;
+    }
     if frame.method == methods::THREAD_STATUS_CHANGED {
         let thread_id = subagent_thread_id.as_deref().unwrap_or(root);
         route.set_waiting(thread_id, waits_on_human(frame.params.as_ref()));
@@ -363,6 +401,7 @@ fn claim(
     if threads.pending_opens == 0 {
         threads.unrouted.sweep();
     }
+    refuse_orphans(router);
 }
 
 fn claim_reply(
@@ -393,7 +432,7 @@ fn claim_reply(
         return;
     }
     if threads.unrouted.take_lost(thread_id) {
-        threads.unrouted.take(thread_id);
+        threads.unrouted.discard(thread_id);
         let _ = tx.send(Err(ClientError::InitialFramesLost {
             thread_id: thread_id.to_owned(),
         }));
@@ -429,7 +468,7 @@ fn claim_reply(
     if let Err(Ok(mut handle)) = tx.send(Ok(handle)) {
         // The caller left after the check. Undo the claim here: `Drop` would lock again.
         handle.attached = false;
-        router.threads.detach(thread_id, &handle.state);
+        detach(router, thread_id, &handle.state);
         unsubscribe_later(handle.connection.clone(), thread_id);
     }
 }
@@ -564,9 +603,13 @@ impl ThreadHandle {
         self.state.epoch + Duration::from_nanos(nanos)
     }
 
-    /// `true` while Codex reports this thread or a subagent waiting on approval or user input.
+    /// `true` while Codex reports this thread or a subagent waiting on approval or user input,
+    /// or while a server request from one of them waits for its handler.
     pub fn is_waiting_on_human_or_request(&self) -> bool {
-        self.state.waiting.load(Ordering::Relaxed)
+        self.state.waiting.load(Ordering::Relaxed) || {
+            let router = self.connection.inner.actor.router();
+            router.server_requests.pending_on_thread(&self.thread_id) > 0
+        }
     }
 
     /// `turn/start` on this thread; `params.thread_id` is set to it.
@@ -642,8 +685,11 @@ impl ThreadHandle {
 
     fn detach(&mut self) {
         self.attached = false;
-        let mut router = self.connection.inner.actor.router();
-        router.threads.detach(&self.thread_id, &self.state);
+        detach(
+            &mut self.connection.inner.actor.router(),
+            &self.thread_id,
+            &self.state,
+        );
     }
 }
 

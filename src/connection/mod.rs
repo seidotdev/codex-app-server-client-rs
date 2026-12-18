@@ -3,7 +3,7 @@
 
 pub(crate) mod actor;
 mod handshake;
-mod server_requests;
+pub(crate) mod server_requests;
 pub(crate) mod unrouted;
 
 use std::fmt;

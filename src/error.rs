@@ -6,7 +6,8 @@
 use std::fmt;
 use std::process::ExitStatus;
 
-use codex_codes::{CodexErrorInfo, RequestId};
+use codex_codes::{CodexErrorInfo, JsonRpcErrorData, RequestId};
+use serde::Deserialize;
 
 /// Every failure a `Connection` call can return.
 #[non_exhaustive]
@@ -58,6 +59,66 @@ pub enum ClientError {
     /// Connection-level transport termination (EOF, non-zero exit, >64 MiB frame, protocol error).
     #[error("codex transport terminated ({:?})", .0.kind)]
     TransportExit(Box<TransportFailure>),
+
+    /// The server answered, but its result does not match the expected type. The request took
+    /// effect; `raw_result` keeps the answer. `decode_error` can quote payload text, so
+    /// `Display` leaves it out.
+    #[error("codex response to '{method}' ({request_id:?}) did not decode")]
+    ResponseDecode {
+        request_id: RequestId,
+        method: String,
+        raw_result: serde_json::Value,
+        decode_error: String,
+    },
+}
+
+impl ClientError {
+    /// Classifies the JSON-RPC error reply to request `request_id` (`method`).
+    pub(crate) fn from_rpc_error(
+        request_id: RequestId,
+        method: &str,
+        error: JsonRpcErrorData,
+        server_version: Option<&str>,
+    ) -> Self {
+        if is_method_refusal(method, &error) {
+            return Self::UnsupportedMethod {
+                method: method.to_owned(),
+                server_version: server_version.map(str::to_owned),
+            };
+        }
+        // Orca codex-structured-turn-steer.ts reads it from `error.data.codexErrorInfo`.
+        let codex_error_info = error
+            .data
+            .as_ref()
+            .and_then(|data| data.get("codexErrorInfo"))
+            .and_then(|info| CodexErrorInfo::deserialize(info).ok());
+        Self::RpcRefusal {
+            request_id,
+            method: method.to_owned(),
+            code: error.code,
+            message: error.message,
+            quota_class: codex_error_info
+                .as_ref()
+                .and_then(QuotaClass::from_codex_error_info),
+            codex_error_info,
+            raw_data: error.data,
+        }
+    }
+}
+
+/// `true` when the server does not know `method`.
+// Ported from Orca codex-app-server-request-error.ts (isCodexMethodNotFoundError) and Oar
+// runtimes/codex/refusal.ts (the -32600 "unknown variant `<method>`" refusal of older releases).
+fn is_method_refusal(method: &str, error: &JsonRpcErrorData) -> bool {
+    error.code == -32601
+        || error
+            .message
+            .to_ascii_lowercase()
+            .contains("method not found")
+        || (error.code == -32600
+            && error
+                .message
+                .starts_with(&format!("Invalid request: unknown variant `{method}`")))
 }
 
 /// Why the byte stream to `codex app-server` stopped, with process diagnostics when known.

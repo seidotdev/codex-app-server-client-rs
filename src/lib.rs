@@ -3,6 +3,9 @@
 //! Wire types come from [`codex_codes`]; this crate adds framing, routing of many
 //! threads over one connection, server-request handling, and a classified error model.
 
+// `ClientError` keeps the unboxed fields of spec §10 (144 bytes); errors are off the hot path.
+#![allow(clippy::result_large_err)]
+
 mod connection;
 mod error;
 pub mod protocol;
@@ -19,8 +22,9 @@ mod process {
 }
 
 #[cfg(feature = "test-support")]
-mod replay;
+pub mod replay;
 
+pub use connection::{Connection, ConnectionBuilder, ServerRequestConfig};
 pub use error::{ClientError, QuotaClass, TransportFailure, TransportFailureKind};
 
 /// The exact `codex-codes` release this crate pins in `Cargo.toml`.

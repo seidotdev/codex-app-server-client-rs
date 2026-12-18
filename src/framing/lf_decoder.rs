@@ -1,11 +1,4 @@
 //! LF-only (`0x0A`) `BytesMut` frame decoder: 64 MiB cap, 100 pre-handshake stray lines, raw `wire_seq` stamping.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "first caller is the connection reader (ticket 05)"
-    )
-)]
 
 use bytes::{Bytes, BytesMut};
 

@@ -129,7 +129,10 @@ fn global_notifications_need_an_allowlisted_method_and_no_thread() {
     assert!(is_global_notification(startup, Some(&threadless)));
     assert!(!is_global_notification(startup, Some(&threaded)));
     assert!(is_global_notification("account/updated", None));
-    assert!(is_global_notification("warning", Some(&json!({"message": "m"}))));
+    assert!(is_global_notification(
+        "warning",
+        Some(&json!({"message": "m"}))
+    ));
     assert!(!is_global_notification("warning", Some(&threaded)));
     assert!(
         !is_global_notification("skills/changed", Some(&json!({}))),

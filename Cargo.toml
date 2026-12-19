@@ -1,16 +1,27 @@
 [package]
 name = "sei-codex-app-server-client"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.89"
-publish = false
 description = "Thin async multiplexed Rust client for the Codex app-server v2 protocol."
 license = "Apache-2.0"
 repository = "https://github.com/seidotdev/codex-app-server-client-rs"
+documentation = "https://docs.rs/sei-codex-app-server-client"
 readme = "README.md"
 keywords = ["codex", "agent", "jsonrpc", "sdk", "ai"]
 categories = ["api-bindings", "asynchronous"]
-exclude = [".agents/", ".github/", ".scratch/"]
+exclude = [
+    ".agents/",
+    ".github/",
+    ".scratch/",
+    "AGENTS.md",
+    "DECISIONS.md",
+    "docs/agents/",
+    "scripts/",
+]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = []

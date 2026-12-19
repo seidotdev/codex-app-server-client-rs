@@ -199,3 +199,183 @@
 **Outcome:** applied
 **Ref:** spec review v3
 **Supersedes:** Q6, Q9 — removes `request_floor`, `windows-sys`, `Redactor`, and custom gateway JSON unwrapping from v0.1 while retaining Codex-specific startup retry, exit drain, `StderrRing` panic parsing, 4-class `ClientError`, and zero-payload logging
+
+## Q20 — implement-spec/ticket-graph — tradeoff
+
+**Question:** Should tickets 06 (thread routing) and 07 (server requests) run in parallel after ticket 05, given both extend the reader/router in `connection/actor.rs`?
+**Options considered:** parallel, with ticket 05 defining separate hook points (`route_notification` / `route_server_request` / `on_settled`) / serialize 07 after 06 to avoid merge conflicts
+**Chosen:** Parallel; ticket 05 must expose the separate hook points.
+**Decided-by:** advisor
+**Justification:** Saves one ticket of wall time; conflicts stay small when each ticket fills its own hook.
+**Outcome:** applied
+**Ref:** .scratch/v0.1/issues/05-connection-core.md
+
+## Q21 — implement-spec/tracker-layout — tradeoff
+
+**Question:** Should the spec move to `.scratch/v0.1/spec.md` to match the local issue-tracker convention?
+**Options considered:** keep `.scratch/spec.md` and put tickets in `.scratch/v0.1/issues/` / move the spec into the feature folder
+**Chosen:** Keep the spec in place; tickets live in `.scratch/v0.1/issues/` and point to `.scratch/spec.md`.
+**Decided-by:** advisor
+**Justification:** Avoids moving a user-authored file; the tickets carry the pointer.
+**Outcome:** applied
+**Ref:** .scratch/v0.1/issues/
+
+## Q22 — research/subagent-lineage — deviation
+
+**Question:** How are subagent child threads attributed when v2 Codex sends no child `thread/started` or `parentThreadId` (T3 fixture `subagent_v2_approval`)?
+**Options considered:** spec §7.2 `parentThreadId` route only / Orca item-based discovery (`subAgentActivity.agentThreadId`, `collabAgentToolCall.receiverThreadIds`) plus `parentThreadId`/`source.subAgent`
+**Chosen:** Item-based discovery plus explicit `parentThreadId`/`source.subAgent` metadata. Buffer unknown-thread frames even with no pending open, within the existing count/byte/TTL bounds, and flush them in wire order when lineage becomes known. Never infer lineage from `forkedFromId`.
+**Decided-by:** advisor
+**Justification:** Wire evidence shows the spec-only route never fires on v2.
+**Outcome:** applied
+**Ref:** v0.1 peer-code research notes (local, not tracked)
+
+## Q23 — research/global-allowlist — deviation
+
+**Question:** Which threadless frames are global, and where do threadless server requests go?
+**Options considered:** spec allowlist as written / add `warning` and route threadless server requests to the connection policy
+**Chosen:** Add only threadless `warning` to the allowlist; keep `model/rerouted` gated by absence of `threadId`. Route `account/chatgptAuthTokens/refresh` and `attestation/generate` to the connection-level server-request policy (DeclineAll answers -32601). Drop other unowned notifications; never silently drop an unknown server request: answer -32601.
+**Decided-by:** advisor
+**Justification:** Threadless `warning` appears in recordings; threadless server requests would otherwise hang in UnroutedBuckets.
+**Outcome:** applied
+**Ref:** v0.1 peer-code research notes (local, not tracked)
+
+## Q24 — research/route-before-decode — tradeoff
+
+**Question:** Route on typed decode or on the raw envelope?
+**Options considered:** typed decode / raw `params.threadId` and `result.thread.id` first
+**Chosen:** Extract routing keys and the authoritative `response.thread.id` from the raw envelope before typed decoding; keep synchronous claiming before the next frame.
+**Decided-by:** advisor
+**Justification:** codex-codes item enum has no catch-all; one new item type would break routing.
+**Outcome:** applied
+**Ref:** v0.1 peer-code research notes (local, not tracked)
+
+## Q25 — research/response-decode-error — tradeoff
+
+**Question:** Which error when an RPC succeeds but its typed result fails to decode?
+**Options considered:** new `ClientError::ResponseDecode` / reuse an existing class
+**Chosen:** Add `ResponseDecode` (raw result kept as an inspectable field; decode details out of Display and logs). Not PreSend, RpcRefusal or Unanswered. Thread opens return the claimed `ThreadHandle` from the raw thread id despite history/item drift.
+**Decided-by:** advisor
+**Justification:** A claimed owner must not be stranded behind a decode error.
+**Outcome:** applied
+**Ref:** v0.1 peer-code research notes (local, not tracked)
+
+## Q26 — research/exit-drain — tradeoff
+
+**Question:** Exit drain timing: Orca 1000 ms stdout wait, T3 250 ms exit wait, or spec?
+**Options considered:** spec 250 ms stdout drain / Orca / T3
+**Chosen:** Keep the spec: at most 250 ms stdout drain, with stderr and exit diagnostics collected within the exit coordination; a final response can still settle during the drain.
+**Decided-by:** advisor
+**Justification:** Spec already merges both peers' intent.
+**Outcome:** applied
+**Ref:** v0.1 peer-code research notes (local, not tracked)
+
+## Q27 — research/stray-lines — tradeoff
+
+**Question:** Does a `{`-prefixed line that fails JSON parsing count as a pre-handshake stray line?
+**Options considered:** count as stray (T3) / ProtocolViolation even pre-handshake
+**Chosen:** ProtocolViolation even before initialization; only non-object banner lines get the bounded pre-handshake tolerance. Worker's pick was: count as stray.
+**Decided-by:** advisor
+**Justification:** Accepting corrupt protocol-looking frames would broaden the specified tolerance.
+**Outcome:** applied
+**Ref:** v0.1 peer-code research notes (local, not tracked)
+
+## Q28 — research/codex-home-lock-key — tradeoff
+
+**Question:** What lock key when `CODEX_HOME` does not exist yet?
+**Options considered:** create the directory then stat / key by path
+**Chosen:** Create the effective `CODEX_HOME` before canonicalizing/statting it, using the actual launch environment; keep timeout/cancellation on lock acquisition; propagate filesystem failures.
+**Decided-by:** advisor
+**Justification:** Codex creates it on first run anyway; the inode key needs an existing directory.
+**Outcome:** applied
+**Ref:** v0.1 peer-code research notes (local, not tracked)
+
+## Q29 — research/decline-malformed — tradeoff
+
+**Question:** How does DeclineAll answer a `MalformedKnown` server request?
+**Options considered:** refusal by method name / -32601
+**Chosen:** Select the schema-valid refusal by method name; unknown or unsupported methods get -32601.
+**Decided-by:** advisor
+**Justification:** Refusal payloads do not depend on params.
+**Outcome:** applied
+**Ref:** v0.1 peer-code research notes (local, not tracked)
+
+## Q30 — research/dropped-open-cleanup — deviation
+
+**Question:** Port Orca's `thread/unsubscribe` when a thread-open caller drops before the reply?
+**Options considered:** port / skip
+**Chosen:** Port it, guarded by ownership: unwritten opens are cancelled without sending; a late successful reply best-effort unsubscribes only the orphan subscription, never an already attached owner with that id.
+**Decided-by:** advisor
+**Justification:** Prevents orphan subscriptions; not in the spec.
+**Outcome:** applied
+**Ref:** v0.1 peer-code research notes (local, not tracked)
+
+## Q31 — research/batch-settlement — gate-resolution
+
+**Question:** How is §7.1's settle-before-mailbox rule implemented?
+**Options considered:** batch pre-scan / per-frame
+**Chosen:** Classify the read batch in wire order, run response `on_settled` and `serverRequest/resolved` effects before any blocking mailbox delivery, and hold ordered deliveries until then. Never reorder ordinary events across claims or resurrect an early server request already resolved in the batch. Verify with the specified replay cases.
+**Decided-by:** advisor
+**Justification:** Spec §7.1 requires settlement to precede mailbox waits.
+**Outcome:** applied
+**Ref:** v0.1 peer-code research notes (local, not tracked)
+
+## Q32 — final/publish — irreversible-action
+
+**Question:** Push `feat/v0.1` and open a PR into `main`?
+**Options considered:** push + PR / keep local
+**Chosen:** Keep `feat/v0.1` local; skip push and PR.
+**Decided-by:** advisor
+**Justification:** Not needed to complete the implementation task; the tracker is local.
+**Outcome:** applied
+**Ref:** v0.1 final implementation report (local, not tracked)
+
+## Q33 — final/drop-grace — tradeoff
+
+**Question:** Make the 2 s drop grace configurable on `LaunchSpec`?
+**Options considered:** configurable / fixed
+**Chosen:** Keep the fixed 2 s grace; no option.
+**Decided-by:** advisor
+**Justification:** No caller needs it yet.
+**Outcome:** applied
+**Ref:** v0.1 final implementation report (local, not tracked)
+
+## Q34 — final/lock-free-waiting — deviation
+
+**Question:** Should `is_waiting_on_human_or_request()` stay router-locked (ticket 09) or be lock-free?
+**Options considered:** router lock / per-thread atomics
+**Chosen:** Lock-free per spec §7.3: per-thread atomic counters updated on dispatch, settlement, cancellation and close (subagent requests counted on the root); keep the server-status waiting flags.
+**Decided-by:** advisor
+**Justification:** Spec §7.3 requires lock-free telemetry for the host lease engine.
+**Outcome:** applied
+**Ref:** v0.1 final implementation report (local, not tracked)
+
+## Q35 — final/abort-cancelled-handlers — tradeoff
+
+**Question:** Abort a cancelled handler future that ignores its token?
+**Options considered:** leave running / drop or abort
+**Chosen:** Drop/abort the client-owned handler future after `serverRequest/resolved`, thread close or connection exit; keep token cancellation and late-answer suppression. Work the application spawned itself is out of scope.
+**Decided-by:** advisor
+**Justification:** A freed pending slot must not leave an indefinitely running client-owned task.
+**Outcome:** applied
+**Ref:** v0.1 final implementation report (local, not tracked)
+
+## Q36 — final/real-codex-smoke — gate-resolution
+
+**Question:** Smoke-test against the installed real `codex app-server`?
+**Options considered:** skip / bounded smoke test
+**Chosen:** Bounded ignored test through the crate: fresh temporary `CODEX_HOME`, `DeclineAll`, initialize/initialized, `account/read`, shutdown; no model turn, no credential changes. Report the actual CLI version separately from the pinned baseline.
+**Decided-by:** advisor
+**Justification:** All other tests use replay fixtures or a shell mock.
+**Outcome:** applied
+**Ref:** v0.1 final implementation report (local, not tracked)
+
+## Q37 — final/notify-timeout — deviation
+
+**Question:** What happens when a notification times out after the writer started writing it?
+**Options considered:** TransportExit with connection left open / seal writer and shut down
+**Chosen:** Seal the writer and initiate transport shutdown (same path as a write error, keeping the exit drain); never write a frame after a partial one; a provably unsent notification returns `PreSend`. Ticket tracker stays git-ignored (no tracked copies). The already-exited process-group limitation stays documented, not fixed (no host supervisor, no reused-pgid risk).
+**Decided-by:** advisor
+**Justification:** Reporting TransportExit while the connection stays open is inconsistent and risks frame concatenation.
+**Outcome:** applied
+**Ref:** v0.1 final implementation report (local, not tracked)

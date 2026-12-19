@@ -9,6 +9,12 @@ release: moving that pin is a minor release (see README, "Versioning").
 
 ## [Unreleased]
 
+### Added
+
+- `ThreadHandle::{thread_read, thread_turns_list, thread_items_list, thread_inject_items}`:
+  typed `thread/read`, `thread/turns/list`, `thread/items/list` and `thread/inject_items` on
+  the handle's thread.
+
 ## [1.0.0] - 2026-12-18
 
 First release. Pins `codex-codes = "=0.169.41"` (`types` feature; schema baseline

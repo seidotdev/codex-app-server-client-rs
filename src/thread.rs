@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 use codex_codes::protocol::methods;
 use codex_codes::{
     RequestId, ThreadCompactStartParams, ThreadCompactStartResponse, ThreadForkParams,
-    ThreadForkResponse, ThreadResumeParams, ThreadResumeResponse, ThreadRevertParams,
-    ThreadRevertResponse, ThreadStartParams, ThreadStartResponse, ThreadUnsubscribeParams,
+    ThreadForkResponse, ThreadInjectItemsParams, ThreadInjectItemsResponse, ThreadItemsListParams,
+    ThreadItemsListResponse, ThreadReadParams, ThreadReadResponse, ThreadResumeParams,
+    ThreadResumeResponse, ThreadRevertParams, ThreadRevertResponse, ThreadStartParams,
+    ThreadStartResponse, ThreadTurnsListParams, ThreadTurnsListResponse, ThreadUnsubscribeParams,
     ThreadUnsubscribeResponse, TurnInterruptParams, TurnInterruptResponse, TurnStartParams,
     TurnStartResponse, TurnSteerParams, TurnSteerResponse,
 };
@@ -728,6 +730,51 @@ impl ThreadHandle {
         };
         self.connection
             .request(methods::THREAD_REVERT, &params)
+            .await
+    }
+
+    /// `thread/read` of this thread; `params.thread_id` is set to it.
+    pub async fn thread_read(
+        &self,
+        mut params: ThreadReadParams,
+    ) -> Result<ThreadReadResponse, ClientError> {
+        params.thread_id = self.thread_id.clone();
+        self.connection.request(methods::THREAD_READ, &params).await
+    }
+
+    /// `thread/turns/list`, one page of this thread's turns; `params.thread_id` is set to it.
+    pub async fn thread_turns_list(
+        &self,
+        mut params: ThreadTurnsListParams,
+    ) -> Result<ThreadTurnsListResponse, ClientError> {
+        params.thread_id = self.thread_id.clone();
+        self.connection
+            .request(methods::THREAD_TURNS_LIST, &params)
+            .await
+    }
+
+    /// `thread/items/list`, one page of this thread's items; `params.thread_id` is set to it.
+    pub async fn thread_items_list(
+        &self,
+        mut params: ThreadItemsListParams,
+    ) -> Result<ThreadItemsListResponse, ClientError> {
+        params.thread_id = self.thread_id.clone();
+        self.connection
+            .request(methods::THREAD_ITEMS_LIST, &params)
+            .await
+    }
+
+    /// `thread/inject_items`: appends raw history `items` to this thread without a turn.
+    pub async fn thread_inject_items(
+        &self,
+        items: Vec<Value>,
+    ) -> Result<ThreadInjectItemsResponse, ClientError> {
+        let params = ThreadInjectItemsParams {
+            items,
+            thread_id: self.thread_id.clone(),
+        };
+        self.connection
+            .request(methods::THREAD_INJECT_ITEMS, &params)
             .await
     }
 

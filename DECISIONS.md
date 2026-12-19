@@ -228,7 +228,7 @@
 **Decided-by:** advisor
 **Justification:** Wire evidence shows the spec-only route never fires on v2.
 **Outcome:** applied
-**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+**Ref:** v0.1 peer-code research notes (local, not tracked)
 
 ## Q23 — research/global-allowlist — deviation
 
@@ -238,7 +238,7 @@
 **Decided-by:** advisor
 **Justification:** Threadless `warning` appears in recordings; threadless server requests would otherwise hang in UnroutedBuckets.
 **Outcome:** applied
-**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+**Ref:** v0.1 peer-code research notes (local, not tracked)
 
 ## Q24 — research/route-before-decode — tradeoff
 
@@ -248,7 +248,7 @@
 **Decided-by:** advisor
 **Justification:** codex-codes item enum has no catch-all; one new item type would break routing.
 **Outcome:** applied
-**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+**Ref:** v0.1 peer-code research notes (local, not tracked)
 
 ## Q25 — research/response-decode-error — tradeoff
 
@@ -258,7 +258,7 @@
 **Decided-by:** advisor
 **Justification:** A claimed owner must not be stranded behind a decode error.
 **Outcome:** applied
-**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+**Ref:** v0.1 peer-code research notes (local, not tracked)
 
 ## Q26 — research/exit-drain — tradeoff
 
@@ -268,7 +268,7 @@
 **Decided-by:** advisor
 **Justification:** Spec already merges both peers' intent.
 **Outcome:** applied
-**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+**Ref:** v0.1 peer-code research notes (local, not tracked)
 
 ## Q27 — research/stray-lines — tradeoff
 
@@ -278,7 +278,7 @@
 **Decided-by:** advisor
 **Justification:** Accepting corrupt protocol-looking frames would broaden the specified tolerance.
 **Outcome:** applied
-**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+**Ref:** v0.1 peer-code research notes (local, not tracked)
 
 ## Q28 — research/codex-home-lock-key — tradeoff
 
@@ -288,7 +288,7 @@
 **Decided-by:** advisor
 **Justification:** Codex creates it on first run anyway; the inode key needs an existing directory.
 **Outcome:** applied
-**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+**Ref:** v0.1 peer-code research notes (local, not tracked)
 
 ## Q29 — research/decline-malformed — tradeoff
 
@@ -298,7 +298,7 @@
 **Decided-by:** advisor
 **Justification:** Refusal payloads do not depend on params.
 **Outcome:** applied
-**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+**Ref:** v0.1 peer-code research notes (local, not tracked)
 
 ## Q30 — research/dropped-open-cleanup — deviation
 
@@ -308,7 +308,7 @@
 **Decided-by:** advisor
 **Justification:** Prevents orphan subscriptions; not in the spec.
 **Outcome:** applied
-**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+**Ref:** v0.1 peer-code research notes (local, not tracked)
 
 ## Q31 — research/batch-settlement — gate-resolution
 
@@ -318,7 +318,7 @@
 **Decided-by:** advisor
 **Justification:** Spec §7.1 requires settlement to precede mailbox waits.
 **Outcome:** applied
-**Ref:** /Users/frank/.cache/sei-codex-client/research/README.md
+**Ref:** v0.1 peer-code research notes (local, not tracked)
 
 ## Q32 — final/publish — irreversible-action
 
@@ -328,7 +328,7 @@
 **Decided-by:** advisor
 **Justification:** Not needed to complete the implementation task; the tracker is local.
 **Outcome:** applied
-**Ref:** /tmp/codex-client-v0.1-final-report.md
+**Ref:** v0.1 final implementation report (local, not tracked)
 
 ## Q33 — final/drop-grace — tradeoff
 
@@ -338,7 +338,7 @@
 **Decided-by:** advisor
 **Justification:** No caller needs it yet.
 **Outcome:** applied
-**Ref:** /tmp/codex-client-v0.1-final-report.md
+**Ref:** v0.1 final implementation report (local, not tracked)
 
 ## Q34 — final/lock-free-waiting — deviation
 
@@ -348,7 +348,7 @@
 **Decided-by:** advisor
 **Justification:** Spec §7.3 requires lock-free telemetry for the host lease engine.
 **Outcome:** applied
-**Ref:** /tmp/codex-client-v0.1-final-report.md
+**Ref:** v0.1 final implementation report (local, not tracked)
 
 ## Q35 — final/abort-cancelled-handlers — tradeoff
 
@@ -358,7 +358,7 @@
 **Decided-by:** advisor
 **Justification:** A freed pending slot must not leave an indefinitely running client-owned task.
 **Outcome:** applied
-**Ref:** /tmp/codex-client-v0.1-final-report.md
+**Ref:** v0.1 final implementation report (local, not tracked)
 
 ## Q36 — final/real-codex-smoke — gate-resolution
 
@@ -368,7 +368,7 @@
 **Decided-by:** advisor
 **Justification:** All other tests use replay fixtures or a shell mock.
 **Outcome:** applied
-**Ref:** /tmp/codex-client-v0.1-final-report.md
+**Ref:** v0.1 final implementation report (local, not tracked)
 
 ## Q37 — final/notify-timeout — deviation
 
@@ -378,4 +378,4 @@
 **Decided-by:** advisor
 **Justification:** Reporting TransportExit while the connection stays open is inconsistent and risks frame concatenation.
 **Outcome:** applied
-**Ref:** /tmp/codex-client-v0.1-final-report.md
+**Ref:** v0.1 final implementation report (local, not tracked)

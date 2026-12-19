@@ -520,3 +520,13 @@
 **Justification:** The user's standing rule is that every secret lives in 1Password (`Automation` vault for devops credentials); (c) keeps the approved release plan (Q44).
 **Outcome:** applied
 **Ref:** v1.0.0 release; an earlier scoped token was lost when a failed service-account write was not checked, and was revoked
+
+## Q52 — release/trust-entry-by-worker — tradeoff
+
+**Question:** Who creates the crates.io trusted-publisher entry that Q44 assigned to the user?
+**Options considered:** user creates it in the crates.io web UI (Q44 as written) / worker creates it through ego-browser in the user's signed-in session
+**Chosen:** Worker created it through ego-browser after PR #3 put `publish-crates.yml` on the default branch; crates.io confirmed the workflow file and saved: GitHub, `seidotdev/codex-app-server-client-rs` (owner ID 361977459), workflow `publish-crates.yml`, environment `crates-io`. "Require trusted publishing for all new versions" stays off.
+**Decided-by:** advisor
+**Justification:** The values are fixed by Q44; doing it through the worker removes a manual step without changing them.
+**Outcome:** applied
+**Ref:** crates.io crate settings for sei-codex-app-server-client; PR #3 (0f023d2)

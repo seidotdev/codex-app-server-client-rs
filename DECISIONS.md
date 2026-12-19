@@ -379,3 +379,134 @@
 **Justification:** Reporting TransportExit while the connection stays open is inconsistent and risks frame concatenation.
 **Outcome:** applied
 **Ref:** v0.1 final implementation report (local, not tracked)
+
+## Q38 — release/version — irreversible-action
+
+**Question:** Which version is the first release?
+**Options considered:** v0.1.0 / v1.0.0 / v1.0.0-rc.1
+**Chosen:** 1.0.0.
+**Decided-by:** human
+**Justification:** User's call; the SemVer coupling to codex-codes is handled by Q43.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+
+## Q39 — release/merge-method — tradeoff
+
+**Question:** How does PR #1 land on main?
+**Options considered:** merge commit / squash / rebase
+**Chosen:** Merge commit (bbc17f3), keeping the per-ticket SHAs cited in DECISIONS.md and the tickets.
+**Decided-by:** human
+**Justification:** Squash or rebase would break every cited SHA.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+
+## Q40 — release/changelog — tradeoff
+
+**Question:** Keep a changelog?
+**Options considered:** CHANGELOG.md (Keep a Changelog 1.1.0 + SemVer) / tag message only
+**Chosen:** CHANGELOG.md in the sibling SDK's format, with known limits and pinned versions.
+**Decided-by:** human
+**Justification:** Matches claude-agent-sdk-rust.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+
+## Q41 — release/tag-form — tradeoff
+
+**Question:** How is a release marked?
+**Options considered:** annotated tag / tag + GitHub Release / signed tag
+**Chosen:** Annotated tag `v1.0.0` with the CHANGELOG entry as message; no GitHub Release.
+**Decided-by:** human
+**Justification:** Matches the sibling SDK.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+
+## Q42 — release/registry — irreversible-action
+
+**Question:** Publish to crates.io?
+**Options considered:** Git only (`publish = false`) / crates.io as well
+**Chosen:** `publish = true`; publish to crates.io as well.
+**Decided-by:** human
+**Justification:** User's call.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+**Supersedes:** Q1 — publishing policy changes from Git-only (`publish = false`) to crates.io
+
+## Q43 — release/semver-carve-out — tradeoff
+
+**Question:** How does SemVer treat the re-exported codex-codes types at 1.0?
+**Options considered:** documented carve-out / strict SemVer (major per codex-codes bump) / hold 1.0 until wrapped
+**Chosen:** Carve-out: `protocol::codex_codes` re-exports and `Typed` payloads follow the pinned codex-codes; moving the pin is a minor release; the crate's own API is strict SemVer. Documented in README, lib.rs and CHANGELOG.
+**Decided-by:** human
+**Justification:** codex-codes is pre-1.0 and releases often; strict SemVer would force frequent majors.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+
+## Q44 — release/publish-mechanism — irreversible-action
+
+**Question:** How is the crate published?
+**Options considered:** manual first publish then trusted publishing on tag push / manual every release / decide later
+**Chosen:** Manual 1.0.0 with the 1Password Automation 'Cargo registry token' for that one command only (never written to disk); then `publish-crates.yml` trusted publishing on `push: tags: ['v*']`, with a crates.io trust entry (seidotdev / codex-app-server-client-rs / publish-crates.yml / crates-io).
+**Decided-by:** human
+**Justification:** crates.io trusted publishing attaches only to an existing crate; tag-push trigger keeps Q41.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+
+## Q45 — release/package-contents — tradeoff
+
+**Question:** What goes into the published package?
+**Options considered:** exclude agent and dev files / ship everything / also drop tests
+**Chosen:** Exclude `AGENTS.md`, `DECISIONS.md`, `docs/agents/`, `scripts/` (plus `.agents/`, `.github/`, `.scratch/`).
+**Decided-by:** human
+**Justification:** Consumers need code, tests, README and license only.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+
+## Q46 — release/docs-metadata — tradeoff
+
+**Question:** crates.io and docs.rs metadata?
+**Options considered:** docs.rs all-features + documentation key + README install/versioning / leave as is
+**Chosen:** `[package.metadata.docs.rs] all-features = true`, `documentation` key, README `cargo add` line and Versioning section.
+**Decided-by:** human
+**Justification:** `ReplayHarness` is behind `test-support`; the README still said Git-only.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+
+## Q47 — release/real-turn-gate — gate-resolution
+
+**Question:** Run a real model turn before publishing?
+**Options considered:** manual real-turn gate / skip
+**Chosen:** One manual run from main with the user's logged-in CODEX_HOME: thread_start, one turn_start to turn/completed, DeclineAll; no credential changes.
+**Decided-by:** human
+**Justification:** Publishing cannot be undone; only the handshake had run against a real server.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+
+## Q48 — release/order — irreversible-action
+
+**Question:** In what order do the release steps run?
+**Options considered:** merge PR #1 -> release-prep PR -> gate + dry-run -> tag -> publish -> verify / other
+**Chosen:** As listed: the tag precedes `cargo publish`, so `.cargo_vcs_info.json` points at the tagged commit; the publish is the last irreversible step.
+**Decided-by:** human
+**Justification:** Keeps every one-way step last.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+
+## Q49 — release/crate-name — irreversible-action
+
+**Question:** Which crates.io name?
+**Options considered:** sei-codex-app-server-client / codex-app-server-client
+**Chosen:** `sei-codex-app-server-client`.
+**Decided-by:** human
+**Justification:** Matches the sibling's `sei-` prefix; the shorter name reads as an official OpenAI crate.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill
+
+## Q50 — release/crate-owners — tradeoff
+
+**Question:** Add a GitHub team as crates.io co-owner?
+**Options considered:** create seidotdev/maintainers as co-owner / sole personal owner / other team
+**Chosen:** No team for now; the user stays the sole crates.io owner.
+**Decided-by:** human
+**Justification:** The seidotdev org has no teams yet.
+**Outcome:** applied
+**Ref:** v1.0.0 release grill

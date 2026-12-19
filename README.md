@@ -10,12 +10,28 @@ It drives local or host-supervised `codex app-server` streams over LF-delimited 
 - **Managed server-request lifecycle**, running approval, user-input, and MCP elicitation callbacks in a bounded pending table (`256` default) keyed by typed `RequestId`, with panic-safe error replies, `-32000` overload responses (never fabricated denials), and automatic `CancellationToken` cancellation on `serverRequest/resolved`.
 - **Codex startup & exit diagnostics**, serializing concurrent `CODEX_HOME` cold starts by `(dev, ino)` with automatic 3x SQLite state-runtime retry, draining `stdout` for up to `250ms` on exit before failing pending requests, capturing a bounded `64 KiB` head/tail `stderr` ring with Rust panic location extraction, and maintaining zero-payload internal logging.
 
-> This is an independent open-source library maintained by [Sei](https://github.com/seidotdev), not an official OpenAI package. It is not published to crates.io (`publish = false`); depend on it via Git and import it as `sei_codex_app_server_client`.
+> This is an independent open-source library maintained by [Sei](https://github.com/seidotdev), not an official OpenAI package.
+
+## Install
+
+```sh
+cargo add sei-codex-app-server-client
+```
+
+Import it as `sei_codex_app_server_client`.
 
 ## Requirements
 
 - Rust **1.89+** and a Tokio runtime
 - `codex` CLI installed (`codex app-server` v2 protocol)
+
+## Versioning
+
+- This crate's own API (`Connection`, `ThreadHandle`, `ClientError`, ...) follows strict [SemVer](https://semver.org/).
+- The `protocol::codex_codes` re-exports and `Typed` payloads follow the exact pinned [`codex-codes`](https://crates.io/crates/codex-codes) release (`=0.169.41` in 1.0.0). Moving that pin is a **minor** release of this crate, even when `codex-codes` changes those types.
+- 1.0.0 was tested against `codex-cli 0.179.0-alpha.5.1`; the schema baseline is `codex-cli 0.179.0`.
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

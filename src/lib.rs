@@ -2,6 +2,14 @@
 //!
 //! Wire types come from [`codex_codes`]; this crate adds framing, routing of many
 //! threads over one connection, server-request handling, and a classified error model.
+//!
+//! # Versioning
+//!
+//! This crate's own API ([`Connection`], [`ThreadHandle`], [`ClientError`], ...) follows strict
+//! SemVer. The [`protocol::codex_codes`] re-exports and the payloads inside
+//! [`protocol::InboundNotification::Typed`] / [`protocol::InboundServerRequest::Typed`] follow the
+//! exact `codex-codes` release pinned in [`PINNED_CODEX_CODES_VERSION`]; moving that pin is a
+//! **minor** release of this crate, even when `codex-codes` changes those types.
 
 // `ClientError` keeps the unboxed fields of spec §10 (144 bytes); errors are off the hot path.
 #![allow(clippy::result_large_err)]

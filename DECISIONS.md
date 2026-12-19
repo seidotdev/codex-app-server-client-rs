@@ -510,3 +510,13 @@
 **Justification:** The seidotdev org has no teams yet.
 **Outcome:** applied
 **Ref:** v1.0.0 release grill
+
+## Q51 — release/publish-token-storage — tradeoff
+
+**Question:** The 1Password "Cargo registry token" (crates.io token "claude-code") expired on 2026-12-16, and this Mac's `op` CLI runs as a service account that cannot write to the `Automation` vault. How does the 1.0.0 publish get a stored token?
+**Options considered:** (a) create a scoped 7-day token, use it once via `CARGO_REGISTRY_TOKEN` from a 0600 temp file, then revoke; store nothing (worker's pick) / (b) user copies the token into 1Password with the desktop app / (c) store it with `op` under the user's personal account, unsetting `OP_SERVICE_ACCOUNT_TOKEN` for those subprocesses only
+**Chosen:** (c). Confirm the personal-account `op` path works before creating the token; keep the token's only copy and its one-time display until the 1Password write is verified without printing the value; the user performs any Touch ID or sign-in step; then publish from the unchanged tagged commit `a13fe3f`. The `v1.0.0` tag is not moved.
+**Decided-by:** advisor
+**Justification:** The user's standing rule is that every secret lives in 1Password (`Automation` vault for devops credentials); (c) keeps the approved release plan (Q44).
+**Outcome:** applied
+**Ref:** v1.0.0 release; an earlier scoped token was lost when a failed service-account write was not checked, and was revoked

@@ -9,11 +9,13 @@ release: moving that pin is a minor release (see README, "Versioning").
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-21
+
 ### Added
 
 - `ThreadHandle::{thread_read, thread_turns_list, thread_items_list, thread_inject_items}`:
   typed `thread/read`, `thread/turns/list`, `thread/items/list` and `thread/inject_items` on
-  the handle's thread.
+  the handle's thread. `thread_id` in the given params is replaced by the handle's thread.
 
 ## [1.0.0] - 2026-12-18
 
@@ -58,5 +60,6 @@ First release. Pins `codex-codes = "=0.169.41"` (`types` feature; schema baselin
 - With `EnvPolicy::Exact` and no `PATH`, a bare program name fails with `NotFound`.
 - A handler's own spawned work is not stopped when its request is cancelled.
 
-[Unreleased]: https://github.com/seidotdev/codex-app-server-client-rs/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/seidotdev/codex-app-server-client-rs/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/seidotdev/codex-app-server-client-rs/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/seidotdev/codex-app-server-client-rs/releases/tag/v1.0.0

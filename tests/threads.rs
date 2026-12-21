@@ -1,7 +1,8 @@
 #![cfg(feature = "test-support")]
 
 use sei_codex_app_server_client::protocol::codex_codes::{
-    ClientInfo, ThreadResumeParams, ThreadStartParams,
+    ClientInfo, ThreadItemsListParams, ThreadReadParams, ThreadResumeParams, ThreadStartParams,
+    ThreadTurnsListParams,
 };
 use sei_codex_app_server_client::protocol::InboundNotification;
 use sei_codex_app_server_client::replay::ReplayHarness;
@@ -457,4 +458,89 @@ async fn subagents_started_before_their_root_open_settles_are_linked_at_the_clai
             ("turn/started", Some("thr_p_child")),
         ]
     );
+}
+
+/// Answers the next request, which must be `method` with exactly `params`, with `result`.
+async fn answer(server: &mut ReplayHarness, method: &str, params: Value, result: Value) {
+    let request = server.next_outbound().await;
+    assert_eq!(request["method"], method);
+    assert_eq!(request["params"], params, "{method} params");
+    server
+        .emit_inbound(&[json!({"id": request["id"], "result": result})])
+        .await;
+}
+
+#[tokio::test]
+async fn history_helpers_target_the_handle_thread_and_decode_their_results() {
+    let (mut server, connection) = ReplayHarness::connect(builder()).await;
+    let (open, ()) = tokio::join!(
+        connection.thread_start(ThreadStartParams::default()),
+        answer(&mut server, "thread/start", json!({}), opened("thr_h")),
+    );
+    let handle = open.expect("start attaches").handle;
+    // A stale id in the caller's params is replaced by the handle's own thread.
+    let other = || "thr_other".to_owned();
+
+    let (read, ()) = tokio::join!(
+        handle.thread_read(ThreadReadParams {
+            include_turns: Some(true),
+            thread_id: other(),
+        }),
+        answer(
+            &mut server,
+            "thread/read",
+            json!({"threadId": "thr_h", "includeTurns": true}),
+            json!({"thread": {"id": "thr_h", "cwd": "/w", "ephemeral": false, "preview": "",
+                "source": "appServer", "status": {"type": "idle"}, "turns": []}}),
+        ),
+    );
+    assert_eq!(read.expect("thread/read decodes").thread.id, "thr_h");
+
+    let (turns, ()) = tokio::join!(
+        handle.thread_turns_list(ThreadTurnsListParams {
+            cursor: Some("c1".into()),
+            limit: Some(2),
+            thread_id: other(),
+            ..Default::default()
+        }),
+        answer(
+            &mut server,
+            "thread/turns/list",
+            json!({"threadId": "thr_h", "cursor": "c1", "limit": 2}),
+            json!({"data": [], "nextCursor": "c2"}),
+        ),
+    );
+    assert_eq!(
+        turns.expect("turns decode").next_cursor.as_deref(),
+        Some("c2")
+    );
+
+    let (items, ()) = tokio::join!(
+        handle.thread_items_list(ThreadItemsListParams {
+            limit: Some(5),
+            thread_id: other(),
+            turn_id: Some("turn_1".into()),
+            ..Default::default()
+        }),
+        answer(
+            &mut server,
+            "thread/items/list",
+            json!({"threadId": "thr_h", "limit": 5, "turnId": "turn_1"}),
+            json!({"data": []}),
+        ),
+    );
+    assert!(items.expect("items decode").data.is_empty());
+
+    let item = json!({"type": "message", "role": "user",
+        "content": [{"type": "input_text", "text": "from another harness"}]});
+    let (injected, ()) = tokio::join!(
+        handle.thread_inject_items(vec![item.clone()]),
+        answer(
+            &mut server,
+            "thread/inject_items",
+            json!({"threadId": "thr_h", "items": [item]}),
+            json!({}),
+        ),
+    );
+    injected.expect("inject_items decodes");
 }

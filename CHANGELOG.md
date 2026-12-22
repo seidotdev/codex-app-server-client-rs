@@ -9,6 +9,23 @@ release: moving that pin is a minor release (see README, "Versioning").
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-22
+
+Pins `codex-codes = "=0.169.44"`. Tested against `codex-cli 0.179.0`.
+
+### Changed
+
+- Moved the `codex-codes` pin from `=0.169.41` to `=0.169.44` (a minor release under the
+  README's Versioning policy). The only change to re-exported types is the new optional
+  field `BrowserUseRequirements::bypass_network_sandbox_policy`; code that builds that
+  struct with a literal must add it.
+
+### Added
+
+- `tests/live_turn_real_codex.rs`: opt-in tests (`SEI_CODEX_LIVE_TURN=1`) that run real
+  model turns: a declined command approval, the history helpers, `thread_resume` after
+  `unsubscribe`, and subagent events (`multi_agent` and `multi_agent_v2`) on the root handle.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added
@@ -60,6 +77,7 @@ First release. Pins `codex-codes = "=0.169.41"` (`types` feature; schema baselin
 - With `EnvPolicy::Exact` and no `PATH`, a bare program name fails with `NotFound`.
 - A handler's own spawned work is not stopped when its request is cancelled.
 
-[Unreleased]: https://github.com/seidotdev/codex-app-server-client-rs/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/seidotdev/codex-app-server-client-rs/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/seidotdev/codex-app-server-client-rs/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/seidotdev/codex-app-server-client-rs/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/seidotdev/codex-app-server-client-rs/releases/tag/v1.0.0

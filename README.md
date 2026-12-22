@@ -28,8 +28,8 @@ Import it as `sei_codex_app_server_client`.
 ## Versioning
 
 - This crate's own API (`Connection`, `ThreadHandle`, `ClientError`, ...) follows strict [SemVer](https://semver.org/).
-- The `protocol::codex_codes` re-exports and `Typed` payloads follow the exact pinned [`codex-codes`](https://crates.io/crates/codex-codes) release (`=0.169.41` in 1.0.0). Moving that pin is a **minor** release of this crate, even when `codex-codes` changes those types.
-- 1.0.0 was tested against `codex-cli 0.179.0-alpha.5.1`; the schema baseline is `codex-cli 0.179.0`.
+- The `protocol::codex_codes` re-exports and `Typed` payloads follow the exact pinned [`codex-codes`](https://crates.io/crates/codex-codes) release (`=0.169.44` since 1.2.0; `=0.169.41` in 1.0.0 and 1.1.0). Moving that pin is a **minor** release of this crate, even when `codex-codes` changes those types.
+- 1.2.0 was tested against `codex-cli 0.179.0`, including real model turns (`tests/live_turn_real_codex.rs`); 1.0.0 against `codex-cli 0.179.0-alpha.5.1`. The schema baseline is `codex-cli 0.179.0`.
 
 See [CHANGELOG.md](CHANGELOG.md).
 

@@ -530,3 +530,13 @@
 **Justification:** The values are fixed by Q44; doing it through the worker removes a manual step without changing them.
 **Outcome:** applied
 **Ref:** crates.io crate settings for sei-codex-app-server-client; PR #3 (0f023d2)
+
+## Q53 — release/require-trusted-publishing — hard-to-reverse
+
+**Question:** Once trusted publishing has proven itself, should crates.io reject token-based publishes of this crate?
+**Options considered:** keep "Require trusted publishing for all new versions" off, so a manual `cargo publish` with a token still works / turn it on and revoke the stored token
+**Chosen:** Turned it on (crates.io API reports `trustpub_only = true`) after 1.1.0 published through `publish-crates.yml` (run 50776669134, tag `v1.1.0` at 8c7d585). Revoked the crates.io token "sei-codex-app-server-client v1.0.0 publish" that Q51 stored in 1Password; that item now holds a revoked value (crates.io answers 403). The only release path is pushing a `v*` tag. A manual publish (for example during a GitHub Actions outage) first needs the switch turned off and a new token.
+**Decided-by:** user
+**Justification:** A token that can publish is a standing supply-chain risk once tokenless publishing works; Q44's goal was releases with no stored token.
+**Outcome:** applied
+**Ref:** supersedes Q52 ("stays off"); crates.io crate settings for sei-codex-app-server-client

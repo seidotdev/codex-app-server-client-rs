@@ -41,7 +41,7 @@ pub use process::spawn::{ChildParts, EnvPolicy, LaunchSpec};
 pub use thread::{ThreadEnvelope, ThreadHandle, ThreadOpen};
 
 /// The exact `codex-codes` release this crate pins in `Cargo.toml`.
-pub const PINNED_CODEX_CODES_VERSION: &str = "0.169.41";
+pub const PINNED_CODEX_CODES_VERSION: &str = "0.169.44";
 
 /// The `codex` CLI release whose stable schema `codex-codes` was generated from and tested against.
 pub const TESTED_CODEX_CLI_VERSION: &str = "0.179.0";

@@ -28,7 +28,7 @@ default = []
 test-support = []
 
 [dependencies]
-codex-codes = { version = "=0.169.41", default-features = false, features = ["types"] }
+codex-codes = { version = "=0.169.44", default-features = false, features = ["types"] }
 bytes = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
